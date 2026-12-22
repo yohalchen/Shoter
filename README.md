@@ -2,7 +2,7 @@
 
 **Developer By YOHAL** · [官方网站](https://yohal.cn/software/shoter)
 
-当前版本：0.4.1 Build 8。新截图的卡片关闭会直接放弃内存中的图像，不写入截图历史或自动保存目录；手动保存、正常隐藏等保留操作照常工作。
+当前版本：0.4.1 Build 9。新截图的卡片关闭会直接放弃内存中的图像，不写入截图历史或自动保存目录；手动保存、正常隐藏等保留操作照常工作。
 
 完全本地、注重隐私的 macOS 截图、标注与录屏工具（Bundle ID `com.local.shoter`，
 macOS 14.0+，SwiftUI + AppKit）。无账号、无云上传、无联网遥测、无第三方依赖。

@@ -145,7 +145,7 @@ struct QuickAccessCardView: View {
                     Button { onEdit?() } label: {
                         // 粗笔杆、削尖的笔头和笔帽用留白分开，小尺寸下仍能辨认。
                         CardPencil()
-                            .fill(.white)
+                            .fill(.black)
                             .frame(width: 17, height: 17)
                             .frame(width: 28, height: 28)
                             .contentShape(Rectangle())
