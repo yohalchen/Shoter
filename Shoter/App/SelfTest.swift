@@ -224,7 +224,7 @@ enum SelfTest {
             check("pending-screenshot-commit-once", commits == 1 && alreadySaved
                   && pendingHistory.entries().count == 1)
 
-            // 贴图按钮位于图片顶边，半内半外，并允许从图片移动到按钮再点击。
+            // 贴图按钮位于图片右上角顶边，半内半外，并允许从图片移动到按钮再点击。
             let pinBounds = NSRect(origin: .zero, size: PinHoverLayout.panelSize(
                 for: NSSize(width: 320, height: 180)))
             let pinnedImage = PinHoverLayout.imageRect(in: pinBounds)
@@ -234,6 +234,7 @@ enum SelfTest {
             check("pin-button-half-outside",
                   pinnedImage.size == NSSize(width: 320, height: 180)
                   && abs(pinButton.midY - pinnedImage.maxY) < 0.01
+                  && abs(pinButton.maxX - (pinnedImage.maxX - 3)) < 0.01
                   && pinBounds.contains(pinButton))
             check("pin-button-hover",
                   PinHoverLayout.shouldShow(at: hoverImage, in: pinBounds, alreadyVisible: false, locked: false)

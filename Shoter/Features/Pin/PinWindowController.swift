@@ -3,7 +3,7 @@ import Foundation
 
 /// 桌面贴图：无边框置顶浮窗，可拖拽、滚轮调不透明度、⌘+滚轮/双指缩放、
 /// 方向键 1px 微调（Shift 10px）、右键菜单复制/标注/保存/关闭/锁定穿透。
-/// 图片左上角边缘的圆形「取消钉住」按钮（pin.fill）：半个按钮在图片上方，
+/// 图片右上角边缘的圆形「取消钉住」按钮（pin.fill）：半个按钮在图片上方，
 /// 鼠标进入图片时显示；离开图片及按钮后隐藏。
 /// 半透明底、悬停变实，点击关闭该贴图；按钮是子视图，点击不触发拖图。
 /// 锁定穿透时整窗 ignoresMouseEvents，按钮点不到属预期，靠菜单栏解锁（见下）。
@@ -283,7 +283,7 @@ enum PinHoverLayout {
 
     static func buttonFrame(in bounds: NSRect) -> NSRect {
         let image = imageRect(in: bounds)
-        return NSRect(x: image.minX + 3, y: image.maxY - topPadding,
+        return NSRect(x: image.maxX - buttonDiameter - 3, y: image.maxY - topPadding,
                       width: buttonDiameter, height: buttonDiameter)
     }
 
@@ -319,7 +319,7 @@ private final class PinContentView: NSView {
     private var dragStartOrigin: NSPoint = .zero
     private var isDragging = false
 
-    /// 图片左上角半内半外的按钮；位置不随鼠标移动。
+    /// 图片右上角半内半外的按钮；位置不随鼠标移动。
     private let unpinButton = NSButton()
     private var unpinTrackingArea: NSTrackingArea?
     private var imageRect: NSRect { PinHoverLayout.imageRect(in: bounds) }
@@ -334,7 +334,7 @@ private final class PinContentView: NSView {
     private func setUpUnpinButton() {
         let size = PinHoverLayout.buttonDiameter
         unpinButton.frame = PinHoverLayout.buttonFrame(in: bounds)
-        unpinButton.autoresizingMask = [.maxXMargin, .minYMargin]
+        unpinButton.autoresizingMask = [.minXMargin, .minYMargin]
         unpinButton.isBordered = false
         unpinButton.bezelStyle = .circular
         unpinButton.imagePosition = .imageOnly

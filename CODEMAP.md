@@ -139,7 +139,7 @@ Shoter/
 
 | 功能 | 文件路径 | 关键类型/方法 | 说明 |
 |---|---|---|---|
-| 贴图浮窗 | `Shoter/Features/Pin/PinWindowController.swift` | `PinWindowController`；`pin(image:)`、`close(entry:)`/`closeAll()`/`unlockAll()`、`setLocked(_:entry:)`、`resize(entry:factor:)`、`fittedSize(for:in:)`、滚轮/捏合/方向键/右键菜单（复制/标注/保存/透明度/重置大小/锁定穿透/关闭） | 无边框置顶浮窗；左上角常显圆形取消钉住按钮（`PinContentView.setUpUnpinButton()`，pin.fill、半透明底悬停变实、tooltip「取消钉住」、点击不触发拖图）；滚轮调不透明度、⌘+滚轮/双指缩放、方向键 1px 微调（Shift 10px）；Lock Mode 后鼠标穿透、按钮点不到（预期，菜单栏「解锁贴图」或再次贴图解锁） |
+| 贴图浮窗 | `Shoter/Features/Pin/PinWindowController.swift` | `PinWindowController`；`pin(image:)`、`close(entry:)`/`closeAll()`/`unlockAll()`、`setLocked(_:entry:)`、`resize(entry:factor:)`、`fittedSize(for:in:)`、滚轮/捏合/方向键/右键菜单（复制/标注/保存/透明度/重置大小/锁定穿透/关闭） | 无边框置顶浮窗；右上角半内半外、悬停显示的圆形取消钉住按钮（`PinContentView.setUpUnpinButton()`，pin.fill、半透明底悬停变实、tooltip「取消钉住」、点击不触发拖图）；滚轮调不透明度、⌘+滚轮/双指缩放、方向键 1px 微调（Shift 10px）；Lock Mode 后鼠标穿透、按钮点不到（预期，菜单栏「解锁贴图」或再次贴图解锁） |
 
 ## Features/History 历史浏览器（Shoter/Features/History/）
 
