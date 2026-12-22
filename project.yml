@@ -1,0 +1,64 @@
+name: Shoter
+options:
+  bundleIdPrefix: com.local
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    SWIFT_VERSION: "5.0"
+targets:
+  Shoter:
+    type: application
+    platform: macOS
+    sources:
+      - path: Shoter
+        excludes:
+          - "Info.plist"
+    info:
+      path: Shoter/Info.plist
+      properties:
+        CFBundleDisplayName: Shoter
+        CFBundleName: Shoter
+        CFBundleIconName: AppIcon
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        LSUIElement: true
+        NSHighResolutionCapable: true
+        NSPrincipalClass: NSApplication
+        NSMicrophoneUsageDescription: Shoter 录屏时如开启麦克风，需要使用麦克风录制解说音频。录音只保存在本机。
+        NSCameraUsageDescription: Shoter 录屏时如开启摄像头画中画，需要使用摄像头显示头像。画面只保存在本机。
+        CFBundleURLTypes:
+          - CFBundleURLName: com.local.shoter
+            CFBundleURLSchemes:
+              - shoter
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Shoter 工程
+            CFBundleTypeExtensions:
+              - shoter
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.local.shoter
+        PRODUCT_NAME: Shoter
+        MARKETING_VERSION: "0.4.1"
+        CURRENT_PROJECT_VERSION: "8"
+        INFOPLIST_FILE: Shoter/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        COMBINE_HIDPI_IMAGES: YES
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../Frameworks
+schemes:
+  Shoter:
+    build:
+      targets:
+        Shoter: all
+    run:
+      config: Debug
