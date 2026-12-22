@@ -224,6 +224,25 @@ enum SelfTest {
             check("pending-screenshot-commit-once", commits == 1 && alreadySaved
                   && pendingHistory.entries().count == 1)
 
+            // 贴图按钮位于图片顶边，半内半外，并允许从图片移动到按钮再点击。
+            let pinBounds = NSRect(origin: .zero, size: PinHoverLayout.panelSize(
+                for: NSSize(width: 320, height: 180)))
+            let pinnedImage = PinHoverLayout.imageRect(in: pinBounds)
+            let pinButton = PinHoverLayout.buttonFrame(in: pinBounds)
+            let hoverImage = NSPoint(x: pinnedImage.midX, y: pinnedImage.midY)
+            let hoverOutsideButton = NSPoint(x: pinButton.midX, y: pinnedImage.maxY + 5)
+            check("pin-button-half-outside",
+                  pinnedImage.size == NSSize(width: 320, height: 180)
+                  && abs(pinButton.midY - pinnedImage.maxY) < 0.01
+                  && pinBounds.contains(pinButton))
+            check("pin-button-hover",
+                  PinHoverLayout.shouldShow(at: hoverImage, in: pinBounds, alreadyVisible: false, locked: false)
+                  && PinHoverLayout.shouldShow(at: hoverOutsideButton, in: pinBounds, alreadyVisible: true, locked: false)
+                  && !PinHoverLayout.shouldShow(at: hoverOutsideButton, in: pinBounds, alreadyVisible: false, locked: false)
+                  && !PinHoverLayout.shouldShow(at: NSPoint(x: pinBounds.midX, y: pinBounds.maxY + 1),
+                                                in: pinBounds, alreadyVisible: true, locked: false)
+                  && !PinHoverLayout.shouldShow(at: hoverImage, in: pinBounds, alreadyVisible: true, locked: true))
+
             lines.append("SELF_TEST_DONE passed=\(passed) failed=\(failed)")
             let output = lines.joined(separator: "\n") + "\n"
             NSLog("Shoter self-test:\n\(output)")

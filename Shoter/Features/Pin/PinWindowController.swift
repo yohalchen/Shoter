@@ -3,7 +3,8 @@ import Foundation
 
 /// 桌面贴图：无边框置顶浮窗，可拖拽、滚轮调不透明度、⌘+滚轮/双指缩放、
 /// 方向键 1px 微调（Shift 10px）、右键菜单复制/标注/保存/关闭/锁定穿透。
-/// 左上角常显圆形「取消钉住」按钮（pin.fill，2026-12-22 用户反馈找不到关闭入口后加）：
+/// 图片左上角边缘的圆形「取消钉住」按钮（pin.fill）：半个按钮在图片上方，
+/// 鼠标进入图片时显示；离开图片及按钮后隐藏。
 /// 半透明底、悬停变实，点击关闭该贴图；按钮是子视图，点击不触发拖图。
 /// 锁定穿透时整窗 ignoresMouseEvents，按钮点不到属预期，靠菜单栏解锁（见下）。
 ///
@@ -61,10 +62,11 @@ final class PinWindowController {
             y: visible.midY - size.height / 2 - cascade
         )
         origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - size.width - 8)
-        origin.y = min(max(origin.y, visible.minY + 8), visible.maxY - size.height - 8)
+        let panelSize = PinHoverLayout.panelSize(for: size)
+        origin.y = min(max(origin.y, visible.minY + 8), visible.maxY - panelSize.height - 8)
 
         let panel = PinPanel(
-            contentRect: NSRect(origin: origin, size: size),
+            contentRect: NSRect(origin: origin, size: panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -77,8 +79,9 @@ final class PinWindowController {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.isMovableByWindowBackground = false
+        panel.acceptsMouseMovedEvents = true
 
-        let view = PinContentView(frame: NSRect(origin: .zero, size: size), image: image)
+        let view = PinContentView(frame: NSRect(origin: .zero, size: panelSize), image: image)
         view.autoresizingMask = [.width, .height]
         view.cornerRadius = SettingsStore.shared.pinCornerRadius ? cornerRadius : 0
         view.showsBorder = SettingsStore.shared.pinBorder
@@ -141,7 +144,8 @@ final class PinWindowController {
         let frame = entry.panel.frame
         let screen = entry.panel.screen ?? ScreenCaptureService.shared.screenUnderMouse()
         let visible = screen.visibleFrame
-        let aspect = frame.height / max(frame.width, 1)
+        let imageHeight = max(frame.height - PinHoverLayout.topPadding, 1)
+        let aspect = imageHeight / max(frame.width, 1)
         var newWidth = frame.width * factor
         newWidth = min(max(newWidth, minWidth), visible.width * 0.95)
         var newHeight = newWidth * aspect
@@ -151,9 +155,9 @@ final class PinWindowController {
         }
         let newFrame = NSRect(
             x: frame.midX - newWidth / 2,
-            y: frame.midY - newHeight / 2,
+            y: frame.minY + imageHeight / 2 - newHeight / 2,
             width: newWidth,
-            height: newHeight
+            height: newHeight + PinHoverLayout.topPadding
         )
         entry.panel.setFrame(newFrame, display: true)
         entry.view.needsDisplay = true
@@ -206,11 +210,13 @@ final class PinWindowController {
             let screen = entry.panel.screen ?? ScreenCaptureService.shared.screenUnderMouse()
             let size = self.fittedSize(for: entry.view.image, in: screen.visibleFrame)
             let frame = entry.panel.frame
+            let panelSize = PinHoverLayout.panelSize(for: size)
+            let imageMidY = frame.minY + (frame.height - PinHoverLayout.topPadding) / 2
             entry.panel.setFrame(
                 NSRect(x: frame.midX - size.width / 2,
-                       y: frame.midY - size.height / 2,
-                       width: size.width,
-                       height: size.height),
+                       y: imageMidY - size.height / 2,
+                       width: panelSize.width,
+                       height: panelSize.height),
                 display: true
             )
             entry.view.needsDisplay = true
@@ -261,12 +267,42 @@ private final class PinPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+/// 贴图布局单独计算：透明顶边只给取消钉住按钮预留空间。
+enum PinHoverLayout {
+    static let buttonDiameter: CGFloat = 26
+    static let topPadding = buttonDiameter / 2
+
+    static func panelSize(for imageSize: NSSize) -> NSSize {
+        NSSize(width: imageSize.width, height: imageSize.height + topPadding)
+    }
+
+    static func imageRect(in bounds: NSRect) -> NSRect {
+        NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width,
+               height: max(0, bounds.height - topPadding))
+    }
+
+    static func buttonFrame(in bounds: NSRect) -> NSRect {
+        let image = imageRect(in: bounds)
+        return NSRect(x: image.minX + 3, y: image.maxY - topPadding,
+                      width: buttonDiameter, height: buttonDiameter)
+    }
+
+    static func shouldShow(at point: NSPoint, in bounds: NSRect,
+                           alreadyVisible: Bool, locked: Bool) -> Bool {
+        guard !locked else { return false }
+        return imageRect(in: bounds).contains(point)
+            || (alreadyVisible && buttonFrame(in: bounds).contains(point))
+    }
+}
+
 /// 贴图内容视图：绘制图片 + 圆角/边框，处理拖拽、滚轮、缩放、方向键、右键菜单。
 private final class PinContentView: NSView {
     let image: NSImage
     var cornerRadius: CGFloat = 10
     var showsBorder: Bool = false
-    var isLocked: Bool = false
+    var isLocked: Bool = false {
+        didSet { syncUnpinHover() }
+    }
 
     var onClose: (() -> Void)?
     var onCopy: (() -> Void)?
@@ -283,9 +319,10 @@ private final class PinContentView: NSView {
     private var dragStartOrigin: NSPoint = .zero
     private var isDragging = false
 
-    /// 左上角常显「取消钉住」按钮（子视图，点击不冒泡到拖图逻辑）。
+    /// 图片左上角半内半外的按钮；位置不随鼠标移动。
     private let unpinButton = NSButton()
     private var unpinTrackingArea: NSTrackingArea?
+    private var imageRect: NSRect { PinHoverLayout.imageRect(in: bounds) }
 
     init(frame: NSRect, image: NSImage) {
         self.image = image
@@ -295,13 +332,8 @@ private final class PinContentView: NSView {
     }
 
     private func setUpUnpinButton() {
-        let size: CGFloat = 26
-        let margin: CGFloat = 8
-        // 视图非 flipped：左上角 y = height - size - margin。
-        unpinButton.frame = NSRect(x: margin,
-                                   y: bounds.height - size - margin,
-                                   width: size, height: size)
-        // 锚定左上角：右/下边距可伸缩。
+        let size = PinHoverLayout.buttonDiameter
+        unpinButton.frame = PinHoverLayout.buttonFrame(in: bounds)
         unpinButton.autoresizingMask = [.maxXMargin, .minYMargin]
         unpinButton.isBordered = false
         unpinButton.bezelStyle = .circular
@@ -317,10 +349,22 @@ private final class PinContentView: NSView {
         setUnpinButtonHighlighted(false)
         unpinButton.target = self
         unpinButton.action = #selector(unpinButtonClicked)
+        unpinButton.isHidden = true
         addSubview(unpinButton)
     }
 
-    /// 常显但低调：平时半透明底，悬停变实。
+    override func layout() {
+        super.layout()
+        unpinButton.frame = PinHoverLayout.buttonFrame(in: bounds)
+        syncUnpinHover()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncUnpinHover()
+    }
+
+    /// 按钮显示时使用半透明底，直接悬停到按钮时变实。
     private func setUnpinButtonHighlighted(_ highlighted: Bool) {
         unpinButton.layer?.backgroundColor = NSColor.black
             .withAlphaComponent(highlighted ? 0.72 : 0.38).cgColor
@@ -331,27 +375,56 @@ private final class PinContentView: NSView {
         onClose?()
     }
 
+    private func syncUnpinHover(at point: NSPoint? = nil) {
+        guard let window else {
+            unpinButton.isHidden = true
+            return
+        }
+        let local = point ?? convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        let show = PinHoverLayout.shouldShow(at: local, in: bounds,
+                                            alreadyVisible: !unpinButton.isHidden, locked: isLocked)
+        if unpinButton.isHidden == show {
+            unpinButton.isHidden = !show
+            window.invalidateCursorRects(for: self)
+        }
+        if show { setUnpinButtonHighlighted(unpinButton.frame.contains(local)) }
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let unpinTrackingArea {
-            removeTrackingArea(unpinTrackingArea)
-        }
+        if let unpinTrackingArea { removeTrackingArea(unpinTrackingArea) }
         let area = NSTrackingArea(
-            rect: unpinButton.frame,
-            options: [.mouseEnteredAndExited, .activeAlways],
-            owner: self,
-            userInfo: nil
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self, userInfo: nil
         )
         addTrackingArea(area)
         unpinTrackingArea = area
+        syncUnpinHover()
     }
 
     override func mouseEntered(with event: NSEvent) {
-        setUnpinButtonHighlighted(true)
+        syncUnpinHover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        syncUnpinHover(at: convert(event.locationInWindow, from: nil))
     }
 
     override func mouseExited(with event: NSEvent) {
-        setUnpinButtonHighlighted(false)
+        // 整个区域（含悬浮按钮）离开后立即隐藏。
+        if !unpinButton.isHidden {
+            unpinButton.isHidden = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard imageRect.contains(local) || (!unpinButton.isHidden && unpinButton.frame.contains(local)) else {
+            return nil
+        }
+        return super.hitTest(point)
     }
 
     @available(*, unavailable)
@@ -366,13 +439,13 @@ private final class PinContentView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let clipPath = NSBezierPath(roundedRect: bounds,
+        let clipPath = NSBezierPath(roundedRect: imageRect,
                                     xRadius: cornerRadius,
                                     yRadius: cornerRadius)
         NSGraphicsContext.saveGraphicsState()
         clipPath.addClip()
         NSGraphicsContext.current?.imageInterpolation = .high
-        image.draw(in: bounds,
+        image.draw(in: imageRect,
                    from: NSRect(origin: .zero, size: image.size),
                    operation: .copy,
                    fraction: 1)
@@ -380,7 +453,7 @@ private final class PinContentView: NSView {
 
         if showsBorder {
             let borderPath = NSBezierPath(
-                roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                roundedRect: imageRect.insetBy(dx: 0.5, dy: 0.5),
                 xRadius: cornerRadius,
                 yRadius: cornerRadius
             )
@@ -413,11 +486,14 @@ private final class PinContentView: NSView {
     override func mouseUp(with event: NSEvent) {
         isDragging = false
         NSCursor.openHand.set()
+        syncUnpinHover()
     }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .openHand)
-        addCursorRect(unpinButton.frame, cursor: .pointingHand)
+        addCursorRect(imageRect, cursor: .openHand)
+        if !unpinButton.isHidden {
+            addCursorRect(unpinButton.frame, cursor: .pointingHand)
+        }
     }
 
     // MARK: 滚轮：调不透明度 / ⌘+滚轮缩放
