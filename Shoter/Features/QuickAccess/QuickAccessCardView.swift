@@ -180,10 +180,14 @@ struct QuickAccessCardView: View {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
             }
-            .foregroundColor(.primary)
+            .foregroundColor(.white)
             .frame(width: 96, height: 28)
-            .background(Capsule().fill(.ultraThinMaterial))
-            .overlay(Capsule().stroke(Color.white.opacity(0.3), lineWidth: 0.5))
+            .background {
+                Capsule()
+                    .fill(.regularMaterial)
+                    .overlay(Capsule().fill(Color.black.opacity(0.60)))
+            }
+            .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
     }
