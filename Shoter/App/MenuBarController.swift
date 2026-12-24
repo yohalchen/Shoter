@@ -108,6 +108,27 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         statusItem?.button?.performClick(nil)
     }
 
+    /// Native monochrome symbol images keep a consistent leading icon column
+    /// while allowing AppKit to handle contrast, selection, resizing, and disabled states.
+    private func makeMenuImage(_ symbol: String) -> NSImage? {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration)
+        image?.isTemplate = true
+        return image
+    }
+
+    #if DEBUG
+    func menuIconCoverageForTest() -> (total: Int, templated: Int, shortcuts: Bool) {
+        let menu = buildMenu()
+        let rows = menu.items.filter { !$0.isSeparatorItem }
+        let count = rows.filter { $0.image?.isTemplate == true }.count
+        let keys = rows.first(where: { $0.action == #selector(openSettings) })?.keyEquivalent == "," &&
+            rows.first(where: { $0.action == #selector(quit) })?.keyEquivalent == "q"
+        return (rows.count, count, keys)
+    }
+    #endif
+
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
@@ -115,51 +136,54 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         language = SettingsStore.shared.uiLanguage
         // 由 AppKit 根据当前语言、最长标题及快捷键计算宽度。
         menu.minimumWidth = 176
-        func item(_ title: String, shortcut: String, _ action: Selector) -> NSMenuItem {
+        func item(_ title: String, shortcut: String, icon: String, _ action: Selector) -> NSMenuItem {
             let row = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            row.image = makeMenuImage(icon)
             row.target = self
             row.isEnabled = true
             applyShortcut(to: row, display: shortcut)
             return row
         }
 
-        menu.addItem(item(t("全能工具", "All-In-One"), shortcut: shortcutDisplay("allInOne"), #selector(allInOne)))
-        menu.addItem(item(t("区域截图", "Capture Area"), shortcut: shortcutDisplay("area"), #selector(captureArea)))
-        let previous = item(t("上次区域", "Previous Area"), shortcut: shortcutDisplay("previousArea"), #selector(capturePreviousArea))
+        menu.addItem(item(t("全能工具", "All-In-One"), shortcut: shortcutDisplay("allInOne"), icon: "viewfinder", #selector(allInOne)))
+        menu.addItem(item(t("区域截图", "Capture Area"), shortcut: shortcutDisplay("area"), icon: "rectangle.dashed", #selector(captureArea)))
+        let previous = item(t("上次区域", "Previous Area"), shortcut: shortcutDisplay("previousArea"), icon: "arrow.counterclockwise", #selector(capturePreviousArea))
         previousAreaItem = previous
         menu.addItem(previous)
-        menu.addItem(item(t("全屏截图", "Full Screen"), shortcut: shortcutDisplay("fullscreen"), #selector(captureFullscreen)))
-        menu.addItem(item(t("窗口截图", "Capture Window"), shortcut: "", #selector(captureWindow)))
-        menu.addItem(item(t("滚动截图", "Scroll Capture"), shortcut: shortcutDisplay("scrolling"), #selector(scrollingCapture)))
-        menu.addItem(item(t("倒计时截图", "Self-Timer"), shortcut: "", #selector(selfTimer)))
-        menu.addItem(item(t("文字识别", "Text (OCR)"), shortcut: shortcutDisplay("ocr"), #selector(captureText)))
-        let record = item(t("录屏", "Record Screen"), shortcut: shortcutDisplay("record"), #selector(recordToggle))
+        menu.addItem(item(t("全屏截图", "Full Screen"), shortcut: shortcutDisplay("fullscreen"), icon: "display", #selector(captureFullscreen)))
+        menu.addItem(item(t("窗口截图", "Capture Window"), shortcut: "", icon: "macwindow", #selector(captureWindow)))
+        menu.addItem(item(t("滚动截图", "Scroll Capture"), shortcut: shortcutDisplay("scrolling"), icon: "arrow.up.and.down", #selector(scrollingCapture)))
+        menu.addItem(item(t("倒计时截图", "Self-Timer"), shortcut: "", icon: "timer", #selector(selfTimer)))
+        menu.addItem(item(t("文字识别", "Text (OCR)"), shortcut: shortcutDisplay("ocr"), icon: "text.viewfinder", #selector(captureText)))
+        let record = item(t("录屏", "Record Screen"), shortcut: shortcutDisplay("record"), icon: "record.circle", #selector(recordToggle))
         recordItem = record
         menu.addItem(record)
         menu.addItem(.separator())
-        menu.addItem(item(t("打开…", "Open..."), shortcut: "⌘O", #selector(openFile)))
-        menu.addItem(item(t("从剪贴板打开", "Open from Clipboard"), shortcut: "", #selector(openClipboard)))
-        menu.addItem(item(t("贴图到屏幕…", "Pin to the Screen..."), shortcut: "", #selector(pinFile)))
-        menu.addItem(item(t("粘贴贴图", "Pin Clipboard"), shortcut: shortcutDisplay("pinClipboard"), #selector(pinClipboard)))
+        menu.addItem(item(t("打开…", "Open..."), shortcut: "⌘O", icon: "folder", #selector(openFile)))
+        menu.addItem(item(t("从剪贴板打开", "Open from Clipboard"), shortcut: "", icon: "doc.on.clipboard", #selector(openClipboard)))
+        menu.addItem(item(t("贴图到屏幕…", "Pin to the Screen..."), shortcut: "", icon: "pin", #selector(pinFile)))
+        menu.addItem(item(t("粘贴贴图", "Pin Clipboard"), shortcut: shortcutDisplay("pinClipboard"), icon: "pin.fill", #selector(pinClipboard)))
         menu.addItem(.separator())
-        menu.addItem(item(t("截图历史", "History…"), shortcut: shortcutDisplay("history"), #selector(history)))
-        let restore = item(t("恢复上次截图", "Restore Last Capture"), shortcut: "", #selector(restoreLastCapture))
+        menu.addItem(item(t("截图历史", "History…"), shortcut: shortcutDisplay("history"), icon: "clock.arrow.circlepath", #selector(history)))
+        let restore = item(t("恢复上次截图", "Restore Last Capture"), shortcut: "", icon: "arrow.uturn.backward", #selector(restoreLastCapture))
         restoreItem = restore
         menu.addItem(restore)
-        menu.addItem(item(t("隐藏全部卡片", "Hide All Cards"), shortcut: "", #selector(hideAllCards)))
-        let desktop = item(t("隐藏桌面图标", "Hide Desktop Icons"), shortcut: "", #selector(toggleDesktopIcons))
+        menu.addItem(item(t("隐藏全部卡片", "Hide All Cards"), shortcut: "", icon: "rectangle.stack", #selector(hideAllCards)))
+        let desktop = item(t("隐藏桌面图标", "Hide Desktop Icons"), shortcut: "", icon: "eye.slash", #selector(toggleDesktopIcons))
         desktopIconsItem = desktop
         menu.addItem(desktop)
         menu.addItem(.separator())
-        menu.addItem(item(t("关于 Shoter…", "About Shoter..."), shortcut: "", #selector(openAbout)))
+        menu.addItem(item(t("关于 Shoter…", "About Shoter..."), shortcut: "", icon: "info.circle", #selector(openAbout)))
         let settings = NSMenuItem(title: t("设置…", "Settings..."), action: #selector(openSettings), keyEquivalent: ",")
         settings.keyEquivalentModifierMask = [.command]
         settings.target = self
+        settings.image = makeMenuImage("gearshape")
         settings.isEnabled = true
         menu.addItem(settings)
         let quit = NSMenuItem(title: t("退出", "Quit"), action: #selector(quit), keyEquivalent: "q")
         quit.keyEquivalentModifierMask = [.command]
         quit.target = self
+        quit.image = makeMenuImage("power")
         quit.isEnabled = true
         menu.addItem(quit)
 
@@ -220,6 +244,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         restoreItem?.isEnabled = HistoryStore.shared.lastEntry() != nil
         if let recordItem {
             recordItem.title = isRecording ? t("停止录制", "Stop Recording") : t("录屏", "Record Screen")
+            recordItem.image = makeMenuImage(isRecording ? "stop.circle" : "record.circle")
         }
         desktopIconsItem?.state = desktopIconsHidden ? .on : .off
     }

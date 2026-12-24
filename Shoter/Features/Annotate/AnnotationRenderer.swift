@@ -50,7 +50,7 @@ enum AnnotationRenderer {
         base.draw(in: imageRect, from: .zero, operation: .copy, fraction: 1)
 
         // 打码先行（基于底图像素）。
-        for item in items where item.kind == "mosaic" {
+        for item in items where item.kind == "mosaic" && item.style != "solid" {
             drawMosaic(item: item, base: base, useCache: useCache)
         }
 
@@ -73,6 +73,12 @@ enum AnnotationRenderer {
         // 矢量对象按顺序。
         for item in items where item.kind != "mosaic" && item.kind != "spotlight" {
             drawItem(item)
+        }
+
+        // Opaque redactions cover overlays and other effects as well as the base image.
+        for item in items where item.kind == "mosaic" && item.style == "solid" {
+            NSColor.black.setFill()
+            item.rect.integral.intersection(imageRect).fill()
         }
     }
 
@@ -224,30 +230,14 @@ enum AnnotationRenderer {
 
     private static func drawText(item: AnnotationItem) {
         guard !item.text.isEmpty else { return }
-        let font = NSFont.boldSystemFont(ofSize: CGFloat(item.fontSize))
         if item.style == "label" {
-            // 胶囊底色标签：底色为所选颜色，文字白色。
             item.color.setFill()
-            let radius = item.rect.height / 2
+            let radius = min(item.rect.height / 2, item.fontSize * 0.8)
             NSBezierPath(roundedRect: item.rect, xRadius: radius, yRadius: radius).fill()
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: NSColor.white,
-            ]
-            let textSize = (item.text as NSString).size(withAttributes: attrs)
-            let origin = NSPoint(x: item.rect.midX - textSize.width / 2,
-                                 y: item.rect.midY - textSize.height / 2)
-            (item.text as NSString).draw(at: origin, withAttributes: attrs)
-        } else {
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: item.color,
-            ]
-            let textSize = (item.text as NSString).size(withAttributes: attrs)
-            let origin = NSPoint(x: item.rect.minX,
-                                 y: item.rect.midY - textSize.height / 2)
-            (item.text as NSString).draw(at: origin, withAttributes: attrs)
         }
+        let inset = item.textPadding
+        (item.text as NSString).draw(with: item.rect.insetBy(dx: inset.width, dy: inset.height),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: item.textAttributes)
     }
 
     private static func drawCounter(item: AnnotationItem) {
@@ -389,9 +379,9 @@ enum AnnotationRenderer {
                 .cropped(to: input.extent)
         } else {
             // 像素马赛克：块边长 = strength（像素）。
-            output = input.applyingFilter("CIPixellate",
+            output = input.clampedToExtent().applyingFilter("CIPixellate",
                                           parameters: [kCIInputScaleKey: strength,
-                                                       kCIInputCenterKey: CIVector(x: 0, y: 0)])
+                                                       kCIInputCenterKey: CIVector(x: strength / 2, y: strength / 2)])
                 .cropped(to: input.extent)
         }
         guard let output else { return nil }
@@ -399,5 +389,31 @@ enum AnnotationRenderer {
             return nil
         }
         return NSImage(cgImage: resultCG, size: rect.size)
+    }
+}
+
+
+extension AnnotationItem {
+    var textPadding: NSSize {
+        style == "label" ? NSSize(width: fontSize * 0.55, height: fontSize * 0.18) : .zero
+    }
+
+    var textAttributes: [NSAttributedString.Key: Any] {
+        [.font: NSFont.boldSystemFont(ofSize: fontSize),
+         .foregroundColor: style == "label" ? NSColor.white : color]
+    }
+
+    // Keep the top left fixed in the image's bottom-up coordinate system.
+    mutating func layoutText(topLeft: NSPoint, image: NSSize) {
+        let pad = textPadding
+        let limit = max(fontSize, image.width - 2 * pad.width)
+        let string = (text.isEmpty ? " " : text) as NSString
+        let measured = string.boundingRect(with: NSSize(width: limit, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: textAttributes)
+        let width = min(limit, max(fontSize * 0.55, ceil(measured.width) + 2)) + 2 * pad.width
+        let height = ceil(measured.height) + 2 * pad.height + 1
+        rect = NSRect(x: max(0, min(image.width - width, topLeft.x)),
+                      y: max(0, min(image.height, topLeft.y) - height),
+                      width: width, height: height)
     }
 }

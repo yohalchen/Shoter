@@ -5,8 +5,6 @@ import SwiftUI
 struct QuickAccessSettingsView: View {
     @State private var cardSide: CardSide = SettingsStore.shared.cardSide
     @State private var cardScale: Double = SettingsStore.shared.cardScale
-    @State private var autoCloseEnabled: Bool = SettingsStore.shared.cardAutoCloseEnabled
-    @State private var autoCloseDelay: Double = SettingsStore.shared.cardAutoCloseDelay
     @State private var closeAfterDrag: Bool = SettingsStore.shared.cardCloseAfterDrag
 
     var body: some View {
@@ -51,28 +49,7 @@ struct QuickAccessSettingsView: View {
             }
 
             Section("自动关闭") {
-                Toggle("自动关闭卡片", isOn: settingsBinding($autoCloseEnabled) {
-                    SettingsStore.shared.cardAutoCloseEnabled = $0
-                })
-                SettingsValueRow(
-                    title: "延迟",
-                    value: "\(Int(autoCloseDelay.rounded())) 秒"
-                )
-                Slider(
-                    value: settingsBinding($autoCloseDelay) {
-                        SettingsStore.shared.cardAutoCloseDelay = $0
-                    },
-                    in: 2...30,
-                    step: 1
-                ) {
-                    Text("自动关闭延迟")
-                } minimumValueLabel: {
-                    Text("2 秒").font(.caption).foregroundColor(.secondary)
-                } maximumValueLabel: {
-                    Text("30 秒").font(.caption).foregroundColor(.secondary)
-                }
-                .disabled(!autoCloseEnabled)
-                SettingsNote("关闭后截图仍保留在历史记录中，可随时恢复。鼠标悬停在卡片上时计时暂停。")
+                SettingsNote("每张卡片闲置 1 分钟后关闭，未保存的截图会被放弃。复制、保存或拖拽会重新计时。关闭卡片不会删除已经保存的文件。")
             }
 
             Section("拖拽") {

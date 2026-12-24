@@ -85,7 +85,7 @@ struct AdvancedSettingsView: View {
                     Text("仅文件").tag("file")
                 }
                 .pickerStyle(.segmented)
-                SettingsNote("「文件与图片」粘贴到聊天软件是图片、粘贴到 Finder 是文件；仅图片不生成临时文件；仅文件适合需要原文件的场景。")
+                SettingsNote("默认「仅图片」直接写入剪贴板。「文件与图片」和「仅文件」会生成本地临时文件，供 Finder 等应用粘贴。")
             }
 
             Section("历史记录") {

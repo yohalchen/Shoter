@@ -98,33 +98,30 @@ extension ImageExporter {
         return url
     }
 
-    static func copyFileToPasteboard(_ url: URL) {
-        let pasteboard = NSPasteboard.general
+    @discardableResult
+    static func copyFileToPasteboard(_ url: URL, pasteboard: NSPasteboard = .general) -> Bool {
         pasteboard.clearContents()
-        pasteboard.writeObjects([url as NSURL])
+        return pasteboard.writeObjects([url as NSURL])
     }
 
-    /// 按剪贴板模式复制：both=图片+临时文件，image=仅图片，file=仅文件。
-    static func copyImageRespectingMode(_ image: NSImage, encodedPNG: Data? = nil) {
-        let mode = SettingsStore.shared.clipboardMode
-        if mode == "image" {
-            copyToPasteboard(image, encodedPNG: encodedPNG)
-            return
+    @discardableResult
+    static func copyImageRespectingMode(_ image: NSImage, encodedPNG: Data? = nil,
+                                        pasteboard: NSPasteboard = .general,
+                                        mode: String = SettingsStore.shared.clipboardMode) -> Bool {
+        guard mode == "both" || mode == "file" else {
+            return copyToPasteboard(image, encodedPNG: encodedPNG, pasteboard: pasteboard)
         }
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShoterClipboard", isDirectory: true)
-        if let url = try? saveImage(image, to: directory, encodedPNG: encodedPNG) {
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            if mode == "both", let data = encodedPNG ?? pngData(from: image) {
-                pasteboard.setData(data, forType: .png)
-                pasteboard.writeObjects([url as NSURL, image])
-            } else {
-                pasteboard.writeObjects([url as NSURL])
-            }
-        } else {
-            copyToPasteboard(image, encodedPNG: encodedPNG)
+        guard let url = try? saveImage(image, to: directory, encodedPNG: encodedPNG) else {
+            return mode == "both" && copyToPasteboard(image, encodedPNG: encodedPNG, pasteboard: pasteboard)
         }
+        if mode == "file" { return copyFileToPasteboard(url, pasteboard: pasteboard) }
+        let item = NSPasteboardItem()
+        item.setString(url.absoluteString, forType: .fileURL)
+        if let data = encodedPNG ?? pngData(from: image) { item.setData(data, forType: .png) }
+        pasteboard.clearContents()
+        return pasteboard.writeObjects([item])
     }
 
     /// 给图片加 1px 边框（设置开启时）。

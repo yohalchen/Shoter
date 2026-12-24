@@ -36,12 +36,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         PinWindowController.shared.onAnnotate = { [weak self] image in
             AnnotateWindowController.shared.open(image: image, sourceName: "贴图") { edited in
-                self?.coordinator.handleCaptured(image: edited, source: "pin-edit")
+                self?.coordinator.handleEdited(edited, source: "pin-edit")
             }
         }
         HistoryWindowController.shared.onAnnotate = { [weak self] image in
             AnnotateWindowController.shared.open(image: image, sourceName: "历史截图") { edited in
-                self?.coordinator.handleCaptured(image: edited, source: "history-edit")
+                self?.coordinator.handleEdited(edited, source: "history-edit")
             }
         }
 
@@ -104,12 +104,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func wireCards() {
-        cards.onEdit = { [weak self] image, fileURL in
+        cards.onEdit = { [weak self] image, fileURL, layers in
             if let fileURL, fileURL.pathExtension.lowercased() != "gif" {
                 VideoEditorWindowController.shared.open(url: fileURL)
             } else {
-                AnnotateWindowController.shared.open(image: image, sourceName: "截图") { edited in
-                    self?.coordinator.handleCaptured(image: edited, source: "card-edit")
+                AnnotateWindowController.shared.open(image: image, sourceName: "截图", layers: layers) { edited in
+                    self?.coordinator.handleEdited(edited, source: "card-edit")
                 }
             }
         }
@@ -170,13 +170,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let url = URL(fileURLWithPath: filename)
         if url.pathExtension.lowercased() == "shoter" {
             AnnotateWindowController.shared.openProject(url: url) { [weak self] edited in
-                self?.coordinator.handleCaptured(image: edited, source: "project")
+                self?.coordinator.handleEdited(edited, source: "project")
             }
             return true
         }
         if let image = NSImage(contentsOf: url) {
             AnnotateWindowController.shared.open(image: image, sourceName: url.lastPathComponent) { [weak self] edited in
-                self?.coordinator.handleCaptured(image: edited, source: "open-file")
+                self?.coordinator.handleEdited(edited, source: "open-file")
             }
             return true
         }
@@ -190,6 +190,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let arguments = CommandLine.arguments
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self else { return }
+            if arguments.contains("--card-lifecycle-test") {
+                Task { @MainActor in await self.cards.testCardLifecycle() }
+            }
             if arguments.contains("--self-test") {
                 SelfTest.run()
             }

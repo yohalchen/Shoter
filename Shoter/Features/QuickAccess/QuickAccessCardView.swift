@@ -18,6 +18,8 @@ struct QuickAccessCardView: View {
     var fileURL: URL? = nil
     var badgeText: String? = nil
     var onClose: () -> Void
+    var onActivity: (() -> Void)? = nil
+    var onSaving: ((Bool) -> Void)? = nil
     var onExplicitSave: (() -> Void)? = nil
     var onEdit: (() -> Void)? = nil
     var onPin: (() -> Void)? = nil
@@ -26,7 +28,9 @@ struct QuickAccessCardView: View {
     @State private var hovering = false
     @State private var feedback: String?
     @State private var copied = false
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    private var controlScale: CGFloat { min(1.12, max(0.82, Self.cardHeight / Self.baseCardHeight)) }
 
     // 2026-12-22 用户亲测后要求缩小 30%：320×208 → 224×146，控件等比缩小。
     static let baseCardWidth: CGFloat = 224
@@ -44,32 +48,20 @@ struct QuickAccessCardView: View {
 
     var body: some View {
         ZStack {
-            // 默认态：1.2x Aspect Fill 居中裁剪
+            // Blur only the overscanned preview. A sharp second layer would bleed through the edges.
             Image(nsImage: image)
                 .resizable()
                 .aspectRatio(contentMode: .fill)
                 .frame(width: Self.cardWidth, height: Self.cardHeight)
                 .scaleEffect(1.2)
+                .blur(radius: isHovering ? 10 * controlScale : 0)
                 .clipped()
 
-            // 悬停态：毛玻璃模糊（模糊副本）+ 自适应蒙层
             if isHovering {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: Self.cardWidth, height: Self.cardHeight)
-                    .scaleEffect(1.2)
-                    .blur(radius: 18)
-                    .clipped()
-                Rectangle()
-                    .fill(colorScheme == .dark
-                        ? Color.black.opacity(0.28)
-                        : Color.white.opacity(0.18))
-            }
-
-            if isHovering {
-                controls
-                    .transition(.opacity)
+                Color(red: 0.055, green: 0.105, blue: 0.185)
+                    .opacity(reduceTransparency ? 0.84 : 0.24)
+                    .allowsHitTesting(false)
+                controls.transition(.opacity)
             }
 
             if let feedback {
@@ -86,11 +78,14 @@ struct QuickAccessCardView: View {
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-                .stroke(Color.white.opacity(0.25), lineWidth: 0.5)
+                .strokeBorder(isHovering ? Color.blue.opacity(0.78) : Color.white.opacity(0.28),
+                              lineWidth: isHovering ? 1.8 : 0.5)
+                .allowsHitTesting(false)
         )
         .shadow(color: Color.black.opacity(0.35), radius: 18, x: 0, y: 8)
+        .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
         .onHover { inside in
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
                 hovering = inside
             }
         }
@@ -104,26 +99,26 @@ struct QuickAccessCardView: View {
     private var controls: some View {
         ZStack {
             // 正中央：纵向 Copy / Save 胶囊
-            VStack(spacing: 7) {
-                capsuleButton(title: copied ? t("已复制", "Copied") : t("复制", "Copy"), systemImage: copied ? "checkmark" : "doc.on.doc") {
-                    if let fileURL {
-                        ImageExporter.copyFileToPasteboard(fileURL)
-                    } else {
-                        ImageExporter.copyImageRespectingMode(image)
+            VStack(spacing: 10 * controlScale) {
+                capsuleButton(title: copied ? t("已复制", "Copied") : t("复制", "Copy")) {
+                    onActivity?()
+                    let success = fileURL.map { ImageExporter.copyFileToPasteboard($0) }
+                        ?? ImageExporter.copyImageRespectingMode(image)
+                    guard success else {
+                        showFeedback(t("复制失败，请重试", "Copy failed. Try again."))
+                        return
                     }
                     copied = true
-                    showFeedback(t("已复制到剪贴板", "Copied to clipboard"))
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
                 }
-                capsuleButton(title: t("保存", "Save"), systemImage: "square.and.arrow.down") {
+                capsuleButton(title: t("保存", "Save")) {
                     save()
                 }
             }
 
             VStack {
                 HStack {
-                    // 新截图直接放弃内存内容，旧录制文件沿用可恢复的废纸篓语义。
-                    circleButton(systemImage: "xmark", help: t("关闭并放弃", "Close and discard")) {
+                    circleButton(systemImage: "xmark", help: t("关闭并放弃未保存的截图", "Close and discard unsaved capture")) {
                         onClose()
                     }
                     Spacer()
@@ -136,65 +131,54 @@ struct QuickAccessCardView: View {
                 HStack(alignment: .bottom) {
                     // 左下角：留白 + 极简尺寸角标
                     Text(badgeText ?? "\(pixelWidth) × \(pixelHeight)")
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .font(.system(size: 9 * controlScale, weight: .medium, design: .monospaced))
                         .foregroundColor(.white.opacity(0.9))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.black.opacity(0.45)))
+                        .background(Capsule().fill(Color.black.opacity(0.34)))
                     Spacer()
                     Button { onEdit?() } label: {
-                        // 粗笔杆、削尖的笔头和笔帽用留白分开，小尺寸下仍能辨认。
                         CardPencil()
                             .fill(.black)
-                            .frame(width: 17, height: 17)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
+                            .frame(width: 13 * controlScale, height: 13 * controlScale)
+                            .frame(width: 24 * controlScale, height: 24 * controlScale)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(CardActionStyle(opaque: reduceTransparency))
                     .accessibilityLabel(t("编辑", "Edit"))
                     .help(t("编辑", "Edit"))
                 }
             }
-            .padding(8)
+            .padding(7 * controlScale)
         }
     }
 
     private func circleButton(systemImage: String, help: String, iconSize: CGFloat = 10, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: iconSize, weight: .bold))
-                .foregroundColor(.primary)
-                .frame(width: 24, height: 24)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 0.5))
+                .font(.system(size: iconSize * controlScale, weight: .bold))
+                .frame(width: 24 * controlScale, height: 24 * controlScale)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CardActionStyle(opaque: reduceTransparency))
+        .accessibilityLabel(help)
         .help(help)
     }
 
-    private func capsuleButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+    private func capsuleButton(title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .foregroundColor(.white)
-            .frame(width: 96, height: 28)
-            .background {
-                Capsule()
-                    .fill(.regularMaterial)
-                    .overlay(Capsule().fill(Color.black.opacity(0.60)))
-            }
-            .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.5))
+            Text(title)
+                .font(.system(size: 13 * controlScale, weight: .medium))
+                .lineLimit(1)
+                .padding(.horizontal, 13 * controlScale)
+                .frame(minWidth: 58 * controlScale, minHeight: 28 * controlScale)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CardActionStyle(opaque: reduceTransparency))
     }
 
     // MARK: - 动作
 
     private func save() {
+        onSaving?(true)
+        defer { onSaving?(false) }
         if NSEvent.modifierFlags.contains(.option) {
             saveWithPanel()
             return
@@ -256,6 +240,7 @@ struct QuickAccessCardView: View {
 
     /// 拖拽出临时 PNG 文件（可拖到 Finder、聊天、浏览器等应用）。
     private func dragProvider() -> NSItemProvider {
+        onActivity?()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { onDragEnded?() }
         if let fileURL, let provider = NSItemProvider(contentsOf: fileURL) {
             provider.suggestedName = fileURL.lastPathComponent
@@ -307,5 +292,24 @@ private struct CardPencil: Shape {
         path.addQuadCurve(to: CGPoint(x: 17.8, y: 6.8), control: CGPoint(x: 20.5, y: -0.5))
         path.closeSubpath()
         return path.applying(CGAffineTransform(scaleX: rect.width / 20, y: rect.height / 20))
+    }
+}
+
+private struct CardActionStyle: ButtonStyle {
+    let opaque: Bool
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Color.black.opacity(0.94))
+            .background {
+                Capsule()
+                    .fill(Color.white.opacity(opaque || hovered ? 0.98 : 0.80))
+                    .overlay(Capsule().fill(Color.black.opacity(configuration.isPressed ? 0.15 : 0)))
+                    .overlay(Capsule().strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.14), radius: 1.5, y: 0.75)
+            }
+            .contentShape(Capsule())
+            .onHover { hovered = $0 }
     }
 }

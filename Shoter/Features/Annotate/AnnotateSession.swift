@@ -3,6 +3,14 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Only the composite is exported. The card keeps the layers in memory until dismissed.
+struct EditedCapture {
+    let composite: NSImage
+    let base: NSImage
+    let items: [AnnotationItem]
+    let background: BackgroundSettings
+}
+
 /// 一个编辑窗口的全部状态与动作。画布（AppKit）与工具栏（SwiftUI）共用。
 /// 标注坐标为图片点坐标、原点左下、y 向上（见 AnnotationModel 注释）。
 final class AnnotateSession: ObservableObject {
@@ -34,7 +42,8 @@ final class AnnotateSession: ObservableObject {
     @Published var mosaicMode: String
     @Published var mosaicStrength: Double
     @Published var textFontSize: Double = 28
-    @Published var textLabelStyle: Bool = true
+    @Published var textLabelStyle: Bool = false
+    @Published var editingText = false
     @Published var nextCounter: Int = 1
 
     // 裁剪
@@ -63,7 +72,7 @@ final class AnnotateSession: ObservableObject {
     @Published var feedback: String?
 
     let sourceName: String
-    var onDone: ((NSImage) -> Void)?
+    var onDone: ((EditedCapture) -> Void)?
     var onPin: ((NSImage) -> Void)?
     var closeWindow: (() -> Void)?
     weak var window: NSWindow?
@@ -79,7 +88,7 @@ final class AnnotateSession: ObservableObject {
         self.items = items
         let settings = SettingsStore.shared
         self.colorHex = settings.annotateDefaultColorHex
-        self.mosaicMode = settings.mosaicStyle == "blur" ? "blur" : "pixelate"
+        self.mosaicMode = ["blur", "solid"].contains(settings.mosaicStyle) ? settings.mosaicStyle : "pixelate"
         self.mosaicStrength = max(2, settings.mosaicStrength)
         // 背景设置记住上次（UserDefaults 键 annotateBackground）；
         // 打开工程时以工程内保存的背景为准。
@@ -123,6 +132,8 @@ final class AnnotateSession: ObservableObject {
     /// 统一的工具切换入口（工具栏按钮 / 单键快捷键 / DEBUG 共用）。
     /// 选工具不自动展开色彩栏；切到裁剪由 tool 的 didSet 显示四角框。
     func selectTool(_ newTool: AnnotateTool) {
+        canvas?.finishText()
+        if newTool != .select { selectedID = nil }
         tool = newTool
         refreshCanvas()
         if let canvas {
@@ -144,6 +155,7 @@ final class AnnotateSession: ObservableObject {
         var items: [AnnotationItem]
         var background: BackgroundSettings
         var nextCounter: Int
+        var selectedID: UUID?
     }
 
     private var undoStack: [Snapshot] = []
@@ -153,7 +165,7 @@ final class AnnotateSession: ObservableObject {
 
     private func makeSnapshot() -> Snapshot {
         Snapshot(base: baseImage, items: items,
-                 background: background, nextCounter: nextCounter)
+                 background: background, nextCounter: nextCounter, selectedID: selectedID)
     }
 
     private func applySnapshot(_ snapshot: Snapshot) {
@@ -161,7 +173,7 @@ final class AnnotateSession: ObservableObject {
         items = snapshot.items
         background = snapshot.background
         nextCounter = snapshot.nextCounter
-        selectedID = nil
+        selectItem(items.first { $0.id == snapshot.selectedID })
         cropRect = nil
         hasCropRect = false
         AnnotationRenderer.invalidateMosaicCache()
@@ -180,6 +192,7 @@ final class AnnotateSession: ObservableObject {
     }
 
     func undo() {
+        canvas?.finishText()
         guard let snapshot = undoStack.popLast() else { return }
         redoStack.append(makeSnapshot())
         applySnapshot(snapshot)
@@ -188,6 +201,7 @@ final class AnnotateSession: ObservableObject {
     }
 
     func redo() {
+        canvas?.finishText()
         guard let snapshot = redoStack.popLast() else { return }
         undoStack.append(makeSnapshot())
         applySnapshot(snapshot)
@@ -201,6 +215,17 @@ final class AnnotateSession: ObservableObject {
         pushUndo()
         items.append(item)
         selectedID = item.id
+        refreshCanvas()
+    }
+
+    func moveItem(at index: Int, dx: CGFloat, dy: CGFloat) {
+        var item = items[index]
+        item.translate(dx: dx, dy: dy)
+        if item.kind == "text" || item.kind == "mosaic" || item.isFrameShape {
+            item.rect.origin.x = max(0, min(item.rect.minX, baseImage.size.width - item.rect.width))
+            item.rect.origin.y = max(0, min(item.rect.minY, baseImage.size.height - item.rect.height))
+        }
+        items[index] = item
         refreshCanvas()
     }
 
@@ -243,6 +268,7 @@ final class AnnotateSession: ObservableObject {
     /// 色板点击时若有选中对象，同步改它的颜色（可撤销）。
     func applyColorToSelected(_ hex: String) {
         colorHex = hex
+        if editingText { canvas?.layoutEditor(); return }
         guard let selectedID,
               let index = items.firstIndex(where: { $0.id == selectedID }) else { return }
         pushUndo()
@@ -250,72 +276,91 @@ final class AnnotateSession: ObservableObject {
         refreshCanvas()
     }
 
+    func selectItem(_ item: AnnotationItem?) {
+        selectedID = item?.id
+        if let item {
+            colorHex = item.colorHex
+            if item.usesStroke && item.kind != "highlighter" { lineWidth = item.lineWidth }
+        }
+        refreshCanvas()
+    }
+
+    var showsStrokeWidth: Bool {
+        if let item = selectedItem { return item.usesStroke }
+        return [.rect, .ellipse, .line, .arrow, .pen, .highlighter].contains(tool)
+    }
+
+    var strokeWidth: Double {
+        if let item = selectedItem, item.usesStroke { return item.lineWidth }
+        return tool == .highlighter ? highlighterWidth : lineWidth
+    }
+
+    @Published var highlighterWidth: Double = 14
+    var widthRange: ClosedRange<Double> {
+        (selectedItem?.kind == "highlighter" || tool == .highlighter) ? 1...140 : 1...40
+    }
+
+    private var adjustingWidth = false
+    private var widthSnapshotTaken = false
+
+    func editingWidth(_ editing: Bool) {
+        adjustingWidth = editing
+        widthSnapshotTaken = false
+    }
+
+    func setStrokeWidth(_ value: Double) {
+        let width = min(widthRange.upperBound, max(widthRange.lowerBound, value.rounded()))
+        guard width != strokeWidth else { return }
+        if selectedItem?.kind == "highlighter" || tool == .highlighter { highlighterWidth = width }
+        else { lineWidth = width }
+        guard let index = items.firstIndex(where: { $0.id == selectedID }), items[index].usesStroke else { return }
+        if !adjustingWidth || !widthSnapshotTaken {
+            pushUndo()
+            widthSnapshotTaken = true
+        }
+        var item = items[index]
+        item.lineWidth = width
+        if !item.points.isEmpty { item.updateBoundsFromPoints() }
+        items[index] = item
+        refreshCanvas()
+    }
+
     func adjustLineWidth(by delta: Double) {
-        lineWidth = min(40, max(1, lineWidth + delta))
+        setStrokeWidth(strokeWidth + delta)
     }
 
     // MARK: - 文本与序号放置
 
-    func placeText(at point: NSPoint) {
-        guard let text = promptText(title: "添加文本", initial: "") else { return }
-        let item = makeTextItem(text: text, at: point)
-        addItem(item)
+    var activeMosaic: AnnotationItem? {
+        (tool == .select || tool == .mosaic) && selectedItem?.kind == "mosaic" ? selectedItem : nil
     }
 
-    func editText(item: AnnotationItem) {
-        guard let text = promptText(title: "编辑文本", initial: item.text),
-              let index = items.firstIndex(where: { $0.id == item.id }) else { return }
-        pushUndo()
-        var updated = items[index]
-        updated.text = text
-        let size = textItemSize(text: text, fontSize: updated.fontSize,
-                                label: updated.style == "label")
-        updated.rect = NSRect(x: updated.rect.minX,
-                              y: updated.rect.midY - size.height / 2,
-                              width: size.width, height: size.height)
-        items[index] = updated
+    func updateMosaic(mode: String? = nil, strength: Double? = nil, snapshot: Bool = true) {
+        if let mode { mosaicMode = mode }
+        if let strength { mosaicStrength = strength }
+        guard var item = activeMosaic, let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        if snapshot { pushUndo() }
+        if let mode { item.style = mode }
+        if let strength { item.strength = strength }
+        items[index] = item
         refreshCanvas()
     }
 
-    private func promptText(title: String, initial: String) -> String? {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.addButton(withTitle: "确定")
-        alert.addButton(withTitle: "取消")
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-        field.stringValue = initial
-        field.placeholderString = "输入文本"
-        alert.accessoryView = field
-        NSApp.activate(ignoringOtherApps: true)
-        alert.window.initialFirstResponder = field
-        let response = alert.runModal()
-        guard response == .alertFirstButtonReturn else { return nil }
-        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : text
+    var activeText: AnnotationItem? {
+        tool == .select && selectedItem?.kind == "text" ? selectedItem : nil
     }
 
-    private func textItemSize(text: String, fontSize: Double, label: Bool) -> NSSize {
-        let font = NSFont.boldSystemFont(ofSize: CGFloat(fontSize))
-        let attrs: [NSAttributedString.Key: Any] = [.font: font]
-        let textSize = (text as NSString).size(withAttributes: attrs)
-        if label {
-            return NSSize(width: textSize.width + CGFloat(fontSize) * 1.4,
-                          height: CGFloat(fontSize) * 1.6)
-        }
-        return NSSize(width: textSize.width + 8, height: CGFloat(fontSize) * 1.35)
-    }
-
-    private func makeTextItem(text: String, at point: NSPoint) -> AnnotationItem {
-        let size = textItemSize(text: text, fontSize: textFontSize, label: textLabelStyle)
-        var item = AnnotationItem(kind: "text")
-        item.rect = NSRect(x: point.x, y: point.y - size.height / 2,
-                           width: size.width, height: size.height)
-        item.colorHex = colorHex
-        item.text = text
-        item.fontSize = textFontSize
-        item.style = textLabelStyle ? "label" : "plain"
-        item.lineWidth = lineWidth
-        return item
+    func updateText(size: Double? = nil, label: Bool? = nil, snapshot: Bool = true) {
+        if let size { textFontSize = min(240, max(6, size)) }
+        if let label { textLabelStyle = label }
+        if editingText { canvas?.layoutEditor(); return }
+        guard var item = activeText, let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        if snapshot { pushUndo() }
+        if size != nil { item.fontSize = textFontSize }
+        if label != nil { item.style = textLabelStyle ? "label" : "plain" }
+        item.layoutText(topLeft: NSPoint(x: item.rect.minX, y: item.rect.maxY), image: baseImage.size)
+        items[index] = item
+        refreshCanvas()
     }
 
     func placeCounter(at point: NSPoint) {
@@ -373,6 +418,7 @@ final class AnnotateSession: ObservableObject {
 
     /// mode: rotateCW / flipH / flipV。底图变换的同时同步变换标注坐标。
     func transformBase(mode: String) {
+        canvas?.finishText()
         let oldSize = baseImage.size
         pushUndo()
         baseImage = AnnotateImageUtil.transformed(baseImage, mode: mode)
@@ -419,6 +465,7 @@ final class AnnotateSession: ObservableObject {
     // MARK: - 叠加图片
 
     func importOverlayImage() {
+        canvas?.finishText()
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         panel.canChooseFiles = true
@@ -473,7 +520,8 @@ final class AnnotateSession: ObservableObject {
     // MARK: - 合成与导出
 
     func compositeImage() -> NSImage {
-        AnnotationRenderer.render(base: baseImage, items: items,
+        canvas?.finishText()
+        return AnnotationRenderer.render(base: baseImage, items: items,
                                   background: background.hasBackground ? background : nil)
     }
 
@@ -502,26 +550,14 @@ final class AnnotateSession: ObservableObject {
         }
     }
 
-    func copyComposite() {
-        let settings = SettingsStore.shared
+    func copyComposite(pasteboard: NSPasteboard = .general) {
         let image = compositeImage()
-        switch settings.clipboardMode {
-        case "file":
-            if let url = dragFileURL() {
-                ImageExporter.copyFileToPasteboard(url)
-            }
-        case "image":
-            ImageExporter.copyToPasteboard(image)
-        default: // both：图片 + 文件，一次写入两种表示
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            if let url = dragFileURL() {
-                pasteboard.writeObjects([image, url as NSURL])
-            } else {
-                pasteboard.writeObjects([image])
-            }
+        guard ImageExporter.copyImageRespectingMode(image, pasteboard: pasteboard) else {
+            showFeedback("复制失败，请重试")
+            return
         }
-        showFeedback("已复制到剪贴板")
+        onDone?(EditedCapture(composite: image, base: baseImage, items: items, background: background))
+        closeWindow?()
     }
 
     func pinComposite() {
@@ -541,6 +577,7 @@ final class AnnotateSession: ObservableObject {
     }
 
     func saveAs() {
+        canvas?.finishText()
         let settings = SettingsStore.shared
         let format = settings.imageFormat
         let panel = NSSavePanel()
@@ -566,6 +603,7 @@ final class AnnotateSession: ObservableObject {
     }
 
     func saveProject() {
+        canvas?.finishText()
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "shoter") ?? .folder]
         panel.nameFieldStringValue = projectFileName()
@@ -614,7 +652,7 @@ final class AnnotateSession: ObservableObject {
                                     background: background.hasBackground ? background : nil,
                                     to: url)
         }
-        onDone?(image)
+        onDone?(EditedCapture(composite: image, base: baseImage, items: items, background: background))
         closeWindow?()
     }
 }

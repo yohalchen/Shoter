@@ -100,9 +100,7 @@ final class CaptureCoordinator {
             HUDPresenter.show("暂无历史截图")
             return
         }
-        // 关联历史条目：卡片 × 删除时连历史一起删（无自动保存文件信息，不删保存目录）。
-        cards.show(image: image, pixelWidth: entry.pixelWidth,
-                   pixelHeight: entry.pixelHeight, historyEntry: entry)
+        cards.show(image: image, pixelWidth: entry.pixelWidth, pixelHeight: entry.pixelHeight)
     }
 
     // MARK: - All-In-One / 定时 / OCR / 滚动
@@ -281,7 +279,7 @@ final class CaptureCoordinator {
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url, let image = NSImage(contentsOf: url) {
             AnnotateWindowController.shared.open(image: image, sourceName: url.lastPathComponent) { [weak self] edited in
-                self?.handleCaptured(image: edited, source: "open-file")
+                self?.handleEdited(edited, source: "open-file")
             }
         }
     }
@@ -294,7 +292,7 @@ final class CaptureCoordinator {
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url {
             AnnotateWindowController.shared.openProject(url: url) { [weak self] edited in
-                self?.handleCaptured(image: edited, source: "project")
+                self?.handleEdited(edited, source: "project")
             }
         }
     }
@@ -305,7 +303,7 @@ final class CaptureCoordinator {
             return
         }
         AnnotateWindowController.shared.open(image: image, sourceName: "剪贴板图片") { [weak self] edited in
-            self?.handleCaptured(image: edited, source: "clipboard")
+            self?.handleEdited(edited, source: "clipboard")
         }
     }
 
@@ -389,6 +387,13 @@ final class CaptureCoordinator {
         }
     }
 
+    /// 编辑回交只生成一张待保存卡片，不重复触发截屏动作、声音和边框。
+    func handleEdited(_ result: EditedCapture, source: String) {
+        let settings = SettingsStore.shared
+        showPendingCard(image: result.composite, source: source, layers: result, shouldAutoSave: settings.afterCaptureSave,
+                        directory: settings.saveDirectory)
+    }
+
     /// 截图后统一处理：Retina/边框设置、快门音、历史、After Capture 动作矩阵。
     func handleCaptured(image: NSImage, source: String) {
         var finalImage = image
@@ -401,7 +406,7 @@ final class CaptureCoordinator {
         playShutterSound()
         let settings = SettingsStore.shared
         if settings.afterCaptureCopy {
-            // 剪贴板动作保持即时；仅文件剪贴板模式可能生成系统临时文件。
+            // 剪贴板动作保持即时；两种含文件的模式都会生成临时文件。
             ImageExporter.copyImageRespectingMode(finalImage)
         }
 
@@ -410,7 +415,7 @@ final class CaptureCoordinator {
         let directory = settings.saveDirectory
         if settings.afterCaptureOpenEditor {
             AnnotateWindowController.shared.open(image: finalImage, sourceName: "截图") { [weak self] edited in
-                self?.showPendingCard(image: edited, source: source,
+                self?.showPendingCard(image: edited.composite, source: source, layers: edited,
                                       shouldAutoSave: shouldAutoSave, directory: directory)
             }
         } else if settings.afterCaptureShowCard {
@@ -440,7 +445,7 @@ final class CaptureCoordinator {
         }
     }
 
-    private func showPendingCard(image: NSImage, source: String,
+    private func showPendingCard(image: NSImage, source: String, layers: EditedCapture? = nil,
                                  shouldAutoSave: Bool, directory: URL) {
         let pending = PendingScreenshot { [weak self] alreadySaved in
             self?.persistScreenshot(image: image, source: source,
@@ -451,7 +456,7 @@ final class CaptureCoordinator {
         cards.show(image: image,
                    pixelWidth: cgImage?.width ?? Int(image.size.width),
                    pixelHeight: cgImage?.height ?? Int(image.size.height),
-                   pending: pending)
+                   layers: layers, pending: pending)
     }
 
     /// 窗口截图装饰：壁纸/纯色背景 + padding + 阴影（设置开启时）。

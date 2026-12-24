@@ -6,7 +6,132 @@ import SwiftUI
 /// 视图坐标 -> 图片坐标：imagePoint = (viewPoint - pan) / zoom - backgroundOrigin，
 /// 其中 backgroundOrigin 是背景美化时图片在输出画布中的原点（无背景时为 0）。
 /// 绘制与导出共用 AnnotationRenderer.drawAnnotated，保证预览与导出一致。
-final class AnnotateCanvasView: NSView {
+private final class CanvasTextView: NSTextView {
+    private let localUndo = UndoManager()
+    override var undoManager: UndoManager? { localUndo }
+
+    override func keyDown(with event: NSEvent) {
+        if !hasMarkedText(), let canvas = superview as? AnnotateCanvasView {
+            switch event.keyCode {
+            case 53: canvas.finishText(cancel: true); return
+            case 36, 76:
+                if event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.option) {
+                    insertNewline(nil)
+                } else {
+                    canvas.finishText()
+                }
+                return
+            default: break
+            }
+        }
+        super.keyDown(with: event)
+    }
+}
+
+final class AnnotateCanvasView: NSView, NSTextViewDelegate {
+    private var input: CanvasTextView?
+    private var textDraft: AnnotationItem?
+    private var anchor = NSPoint.zero
+
+    func beginText(at point: NSPoint, existing: AnnotationItem? = nil) {
+        guard let session, input == nil else { return }
+        if let existing {
+            session.textFontSize = existing.fontSize
+            session.textLabelStyle = existing.style == "label"
+            session.colorHex = existing.colorHex
+            anchor = NSPoint(x: existing.rect.minX, y: existing.rect.maxY)
+        } else {
+            guard NSRect(origin: .zero, size: session.baseImage.size).contains(point) else { return }
+            anchor = NSPoint(x: point.x, y: point.y + session.textFontSize * 0.65)
+        }
+        session.selectedID = nil
+        session.editingText = true
+        spaceDown = false
+        textDraft = existing ?? AnnotationItem(kind: "text")
+        let view = CanvasTextView(frame: NSRect(x: 0, y: 0, width: 80, height: 40))
+        view.isRichText = false
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = false
+        view.minSize = .zero
+        view.maxSize = NSSize(width: 1000000, height: 1000000)
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = true
+        view.isAutomaticTextReplacementEnabled = false
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.allowsUndo = true
+        view.string = existing?.text ?? ""
+        view.delegate = self
+        view.wantsLayer = true
+        input = view
+        addSubview(view)
+        layoutEditor()
+        window?.makeFirstResponder(view)
+        view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+    }
+
+    func restoreInputFocus() {
+        if let input, window?.firstResponder !== input { window?.makeFirstResponder(input) }
+    }
+
+    func textDidChange(_ notification: Notification) { layoutEditor() }
+
+    func layoutEditor() {
+        guard let view = input, var item = textDraft, let session else { return }
+        item.text = view.string
+        item.fontSize = session.textFontSize
+        item.colorHex = session.colorHex
+        item.style = session.textLabelStyle ? "label" : "plain"
+        item.layoutText(topLeft: anchor, image: session.baseImage.size)
+        textDraft = item
+        let origin = backgroundOrigin
+        let frame = NSRect(x: pan.x + (item.rect.minX + origin.x) * zoom,
+                           y: pan.y + (item.rect.minY + origin.y) * zoom,
+                           width: item.rect.width * zoom, height: item.rect.height * zoom)
+        let font = NSFont.boldSystemFont(ofSize: item.fontSize * zoom)
+        let color = item.style == "label" ? NSColor.white : item.color
+        if !view.hasMarkedText() {
+            if view.font != font { view.font = font }
+            if view.textColor != color { view.textColor = color }
+        }
+        view.insertionPointColor = color
+        view.drawsBackground = item.style == "label"
+        view.backgroundColor = item.color
+        view.layer?.cornerRadius = view.drawsBackground ? min(frame.height / 2, font.pointSize * 0.8) : 0
+        view.layer?.masksToBounds = true
+        view.textContainerInset = NSSize(width: item.textPadding.width * zoom,
+                                         height: item.textPadding.height * zoom)
+        view.frame = frame
+        needsDisplay = true
+    }
+
+    func finishText(cancel: Bool = false) {
+        guard let view = input, let session else { return }
+        if !cancel { view.unmarkText(); layoutEditor() }
+        guard let item = textDraft else { return }
+        input = nil
+        textDraft = nil
+        view.delegate = nil
+        window?.makeFirstResponder(self)
+        view.removeFromSuperview()
+        session.editingText = false
+        let index = session.items.firstIndex { $0.id == item.id }
+        let empty = item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !cancel, !empty {
+            if let index {
+                let old = session.items[index]
+                if old.text != item.text || old.style != item.style ||
+                    old.fontSize != item.fontSize || old.colorHex != item.colorHex {
+                    session.pushUndo()
+                    session.items[index] = item
+                }
+            } else { session.addItem(item) }
+        }
+        session.tool = .select
+        session.selectedID = (index != nil || (!cancel && !empty)) ? item.id : nil
+        needsDisplay = true
+    }
+
 
     weak var session: AnnotateSession?
 
@@ -17,19 +142,15 @@ final class AnnotateCanvasView: NSView {
     }
     private var followsWindow = true
     private var zoomUpdatePending = false
-    private static let selectionColor = NSColor(SettingsPalette.accent)
-    private static let workspaceWash = NSGradient(
-        starting: selectionColor.withAlphaComponent(0.075),
-        ending: NSColor(SettingsPalette.pink).withAlphaComponent(0.045)
-    )
+    private static let selectionColor = NSColor.systemBlue
 
-    // 拖拽状态
     private enum DragMode {
         case none
         case pan(startView: NSPoint, startPan: NSPoint)
         case draw(start: NSPoint)
         case move(itemID: UUID, last: NSPoint, undoPushed: Bool)
-        case resize(itemID: UUID, original: AnnotationItem, undoPushed: Bool)
+        case resize(itemID: UUID, original: AnnotationItem, corner: CropCorner, undoPushed: Bool)
+        case resizeSide(original: AnnotationItem, edge: CropEdge, undoPushed: Bool)
         // 裁剪四角框：拖角 / 拖边 / 拖框内移动（original 为按下时的框）。
         case cropCorner(corner: CropCorner)
         case cropEdge(edge: CropEdge, original: NSRect)
@@ -77,7 +198,7 @@ final class AnnotateCanvasView: NSView {
         let availableW = max(bounds.width - inset * 2, 50)
         let availableH = max(bounds.height - inset * 2, 50)
         zoom = min(availableW / size.width, availableH / size.height)
-        zoom = min(max(zoom, 0.02), 8)
+        zoom = min(max(zoom, 0.02), 1)
         pan = NSPoint(x: (bounds.width - size.width * zoom) / 2,
                       y: (bounds.height - size.height * zoom) / 2)
         updateZoomLabel()
@@ -108,6 +229,7 @@ final class AnnotateCanvasView: NSView {
 
     private func updateZoomLabel() {
         // SwiftUI 布局期间也可能触发尺寸更新，合并下一轮的百分比刷新。
+        layoutEditor()
         guard !zoomUpdatePending else { return }
         zoomUpdatePending = true
         DispatchQueue.main.async { [weak self] in
@@ -144,6 +266,7 @@ final class AnnotateCanvasView: NSView {
             // 手动缩放或平移后，保持视口中心对应的图片位置。
             pan.x += (newSize.width - oldSize.width) / 2
             pan.y += (newSize.height - oldSize.height) / 2
+            layoutEditor()
             needsDisplay = true
         }
     }
@@ -153,9 +276,12 @@ final class AnnotateCanvasView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let session else { return }
         // 工作区渐变只画在预览层，导出仍使用原图及用户选定的背景。
-        NSColor.windowBackgroundColor.setFill()
+        NSColor.textBackgroundColor.setFill()
         dirtyRect.intersection(bounds).fill()
-        Self.workspaceWash?.draw(in: bounds, angle: -45)
+        var visibleItems = textDraft.map { draft in session.items.filter { $0.id != draft.id } } ?? session.items
+        if let draft = draftItem, draft.kind == "mosaic", isDraftValid(draft) {
+            visibleItems.append(draft)
+        }
 
         NSGraphicsContext.saveGraphicsState()
         let transform = NSAffineTransform()
@@ -188,9 +314,9 @@ final class AnnotateCanvasView: NSView {
                          xRadius: CGFloat(session.background.cornerRadius),
                          yRadius: CGFloat(session.background.cornerRadius)).addClip()
             AnnotationRenderer.drawAnnotated(base: session.baseImage,
-                                             items: session.items, useCache: true)
-            drawDraftAndSelection(session: session)
+                                             items: visibleItems, useCache: true)
             NSGraphicsContext.restoreGraphicsState()
+            drawDraftAndSelection(session: session)
         } else {
             // 无背景：图片带柔和投影居中展示。
             NSGraphicsContext.saveGraphicsState()
@@ -204,7 +330,7 @@ final class AnnotateCanvasView: NSView {
             NSGraphicsContext.restoreGraphicsState()
 
             AnnotationRenderer.drawAnnotated(base: session.baseImage,
-                                             items: session.items, useCache: true)
+                                             items: visibleItems, useCache: true)
             drawDraftAndSelection(session: session)
         }
 
@@ -218,17 +344,12 @@ final class AnnotateCanvasView: NSView {
     private func drawDraftAndSelection(session: AnnotateSession) {
         if let draft = draftItem {
             if draft.kind == "mosaic" || draft.kind == "spotlight" {
-                // 拖拽中先画预览框，松手后正式渲染。高亮区域用亮色描边+
-                // 轻填充，示意「框内保持明亮、框外变暗」，不要画成黑块。
+                // 打码预览已通过合成路径绘制，这里只叠加边框。
                 if draft.kind == "spotlight" {
                     NSColor.white.withAlphaComponent(0.14).setFill()
                     draft.rect.fill()
-                    Self.selectionColor.setStroke()
-                } else {
-                    NSColor.black.withAlphaComponent(0.35).setFill()
-                    draft.rect.fill()
-                    NSColor.white.setStroke()
                 }
+                Self.selectionColor.setStroke()
                 let border = NSBezierPath(rect: draft.rect)
                 border.lineWidth = 1.5 / zoom
                 border.setLineDash([6 / zoom, 4 / zoom], count: 2, phase: 0)
@@ -237,25 +358,47 @@ final class AnnotateCanvasView: NSView {
                 AnnotationRenderer.drawItem(draft)
             }
         }
-        if let selected = session.selectedItem {
+        if let selected = textDraft ?? session.selectedItem {
             let rect = selected.rect.insetBy(dx: -4 / zoom, dy: -4 / zoom)
             Self.selectionColor.setStroke()
             let border = NSBezierPath(rect: rect)
             border.lineWidth = 1.5 / zoom
             border.setLineDash([6 / zoom, 4 / zoom], count: 2, phase: 0)
             border.stroke()
-            // 右下角缩放手柄（y 向上坐标系中为 maxX/minY 角）。
-            let handleSize: CGFloat = 10 / zoom
-            let handle = NSRect(x: selected.rect.maxX - handleSize / 2,
-                                y: selected.rect.minY - handleSize / 2,
-                                width: handleSize, height: handleSize)
-            NSColor.white.setFill()
-            handle.fill()
-            Self.selectionColor.setStroke()
-            let handlePath = NSBezierPath(rect: handle)
-            handlePath.lineWidth = 1.5 / zoom
-            handlePath.stroke()
+            guard input == nil else { return }
+            let centers = handles(for: selected).map { $0.point(in: selected.rect) }
+                + sideHandles(for: selected).map { $0.1 }
+            for center in centers {
+                let radius = 4.5 / zoom
+                let handle = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius,
+                                                        width: 2 * radius, height: 2 * radius))
+                NSColor.white.setFill()
+                handle.fill()
+                handle.lineWidth = 1.5 / zoom
+                handle.stroke()
+            }
         }
+    }
+
+    private func handles(for item: AnnotationItem) -> [CropCorner] {
+        if item.isFrameShape { return CropCorner.allCases }
+        if (item.kind == "text" || item.kind == "mosaic"), min(item.rect.width, item.rect.height) * zoom > 16 {
+            return CropCorner.allCases
+        }
+        return [.bottomRight]
+    }
+
+    private func sideHandles(for item: AnnotationItem) -> [(CropEdge, NSPoint)] {
+        guard item.isFrameShape else { return [] }
+        let r = item.rect
+        var result: [(CropEdge, NSPoint)] = []
+        if r.width * zoom > 36 {
+            result += [(.top, NSPoint(x: r.midX, y: r.maxY)), (.bottom, NSPoint(x: r.midX, y: r.minY))]
+        }
+        if r.height * zoom > 36 {
+            result += [(.left, NSPoint(x: r.minX, y: r.midY)), (.right, NSPoint(x: r.maxX, y: r.midY))]
+        }
+        return result
     }
 
     /// 裁剪四角框：框外压暗 + 三分网格 + 醒目 L 形粗角标与圆形手柄 +
@@ -359,6 +502,7 @@ final class AnnotateCanvasView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard let session else { return }
+        if input != nil { finishText(); return }
         window?.makeFirstResponder(self)
         let viewPoint = convert(event.locationInWindow, from: nil)
         let point = viewToImage(viewPoint)
@@ -370,25 +514,55 @@ final class AnnotateCanvasView: NSView {
         }
 
         switch session.tool {
-        case .select:
+        case .select, .mosaic, .rect, .ellipse, .filledRect:
             // 先看是否点中选中对象的缩放手柄。
-            if let selected = session.selectedItem {
-                let handleTolerance = 10 / zoom
-                let handlePoint = NSPoint(x: selected.rect.maxX, y: selected.rect.minY)
-                if abs(point.x - handlePoint.x) <= handleTolerance,
-                   abs(point.y - handlePoint.y) <= handleTolerance {
-                    dragMode = .resize(itemID: selected.id, original: selected,
+            let forceDraw = session.tool.drawsFrame && event.modifierFlags.contains(.option)
+            if let selected = session.selectedItem, !forceDraw {
+                if let corner = handles(for: selected).first(where: {
+                    let p = $0.point(in: selected.rect)
+                    return hypot(point.x - p.x, point.y - p.y) <= 8 / zoom
+                }) {
+                    dragMode = .resize(itemID: selected.id, original: selected, corner: corner,
                                        undoPushed: false)
                     return
                 }
+                if let edge = sideHandles(for: selected).first(where: {
+                    hypot(point.x - $0.1.x, point.y - $0.1.y) <= 7 / zoom
+                })?.0 {
+                    dragMode = .resizeSide(original: selected, edge: edge, undoPushed: false)
+                    return
+                }
+            }
+            if session.tool.drawsFrame {
+                if !forceDraw, let hit = frameHit(at: point, session: session) {
+                    session.selectItem(hit)
+                    dragMode = .move(itemID: hit.id, last: point, undoPushed: false)
+                } else {
+                    session.selectItem(nil)
+                    draftItem = makeDraftItem(tool: session.tool, at: point, session: session)
+                    dragMode = .draw(start: point)
+                }
+                needsDisplay = true
+                return
+            }
+            if session.tool == .mosaic {
+                if let hit = session.activeMosaic, hit.rect.contains(point) {
+                    dragMode = .move(itemID: hit.id, last: point, undoPushed: false)
+                } else {
+                    session.selectedID = nil
+                    draftItem = makeDraftItem(tool: .mosaic, at: point, session: session)
+                    dragMode = .draw(start: point)
+                }
+                needsDisplay = true
+                return
             }
             if let hit = hitTest(point: point, session: session) {
                 if event.clickCount == 2, hit.kind == "text" {
                     session.selectedID = hit.id
-                    session.editText(item: hit)
+                    beginText(at: point, existing: hit)
                     return
                 }
-                session.selectedID = hit.id
+                session.selectItem(hit)
                 dragMode = .move(itemID: hit.id, last: point, undoPushed: false)
                 needsDisplay = true
             } else {
@@ -398,7 +572,8 @@ final class AnnotateCanvasView: NSView {
                 needsDisplay = true
             }
         case .text:
-            session.placeText(at: point)
+            let hit = hitTest(point: point, session: session)
+            beginText(at: point, existing: hit?.kind == "text" ? hit : nil)
         case .counter:
             session.placeCounter(at: point)
         case .crop:
@@ -459,28 +634,73 @@ final class AnnotateCanvasView: NSView {
             followsWindow = false
             pan = NSPoint(x: startPan.x + viewPoint.x - startView.x,
                           y: startPan.y + viewPoint.y - startView.y)
+            layoutEditor()
             needsDisplay = true
         case .draw(let start):
             updateDraft(from: start, to: point, shift: shift, session: session)
             needsDisplay = true
         case .move(let itemID, let last, let undoPushed):
             if let index = session.items.firstIndex(where: { $0.id == itemID }) {
-                if !undoPushed {
-                    session.pushUndo()
-                    dragMode = .move(itemID: itemID, last: point, undoPushed: true)
-                } else {
-                    dragMode = .move(itemID: itemID, last: point, undoPushed: true)
-                }
-                session.items[index].translate(dx: point.x - last.x, dy: point.y - last.y)
+                if !undoPushed { session.pushUndo() }
+                dragMode = .move(itemID: itemID, last: point, undoPushed: true)
+                session.moveItem(at: index, dx: point.x - last.x, dy: point.y - last.y)
                 needsDisplay = true
             }
-        case .resize(let itemID, let original, let undoPushed):
+        case .resizeSide(let original, let edge, let undoPushed):
+            guard let index = session.items.firstIndex(where: { $0.id == original.id }) else { return }
+            if !undoPushed {
+                session.pushUndo()
+                dragMode = .resizeSide(original: original, edge: edge, undoPushed: true)
+            }
+            session.items[index].rect = CropGeometry.dragEdge(rect: original.rect, edge: edge, to: point,
+                bounds: NSRect(origin: .zero, size: session.baseImage.size), aspect: "free", minSize: 5)
+            needsDisplay = true
+        case .resize(let itemID, let original, let corner, let undoPushed):
             if let index = session.items.firstIndex(where: { $0.id == itemID }) {
                 if !undoPushed {
                     session.pushUndo()
-                    dragMode = .resize(itemID: itemID, original: original, undoPushed: true)
+                    dragMode = .resize(itemID: itemID, original: original, corner: corner, undoPushed: true)
                 }
-                // 手柄在右下角：左上角（minX/maxY）固定。
+                if original.isFrameShape {
+                    let r = original.rect
+                    let fixed = corner.opposite.point(in: r)
+                    var rect = CropGeometry.dragCorner(rect: r, corner: corner, to: point,
+                        bounds: NSRect(origin: .zero, size: session.baseImage.size), aspect: "free", minSize: 5)
+                    if shift && r.width > 0 && r.height > 0 {
+                        let scale = min(rect.width / r.width, rect.height / r.height)
+                        rect.size = NSSize(width: r.width * scale, height: r.height * scale)
+                        let offset = corner.opposite.point(in: rect)
+                        rect.origin.x += fixed.x - offset.x
+                        rect.origin.y += fixed.y - offset.y
+                    }
+                    session.items[index].rect = rect
+                    needsDisplay = true
+                    return
+                }
+                if original.kind == "mosaic" {
+                    let bounds = NSRect(origin: .zero, size: session.baseImage.size)
+                    session.items[index].rect = CropGeometry.dragCorner(rect: original.rect, corner: corner,
+                        to: point, bounds: bounds, aspect: "free", minSize: 5)
+                    needsDisplay = true
+                    return
+                }
+                if original.kind == "text" {
+                    var item = original
+                    let fixed = corner.opposite.point(in: original.rect)
+                    let start = corner.point(in: original.rect)
+                    let dx = start.x - fixed.x, dy = start.y - fixed.y
+                    let scale = ((point.x - fixed.x) * dx + (point.y - fixed.y) * dy)
+                        / max(1, dx * dx + dy * dy)
+                    item.fontSize = min(240, max(6, (original.fontSize * scale).rounded()))
+                    let size = session.baseImage.size
+                    item.layoutText(topLeft: fixed, image: size)
+                    let offset = corner.opposite.point(in: item.rect)
+                    item.rect.origin.x = max(0, min(size.width - item.rect.width, item.rect.minX + fixed.x - offset.x))
+                    item.rect.origin.y = max(0, min(size.height - item.rect.height, item.rect.minY + fixed.y - offset.y))
+                    session.items[index] = item
+                    needsDisplay = true
+                    return
+                }
                 var newRect = NSRect(x: original.rect.minX,
                                      y: min(point.y, original.rect.maxY - 8),
                                      width: max(point.x - original.rect.minX, 8),
@@ -567,7 +787,7 @@ final class AnnotateCanvasView: NSView {
         case .highlighter:
             item.style = "raw"
             item.alpha = 0.35
-            item.lineWidth = max(session.lineWidth * 3.5, 12)
+            item.lineWidth = session.highlighterWidth
             item.points = [AnnotatePoint(point)]
         case .mosaic:
             item.style = session.mosaicMode
@@ -641,9 +861,29 @@ final class AnnotateCanvasView: NSView {
 
     // MARK: - 命中测试
 
+    // At an overlap, prefer a visible outline over the empty interior of a larger frame.
+    private func frameHit(at point: NSPoint, session: AnnotateSession) -> AnnotationItem? {
+        let frames = session.items.reversed().filter { $0.isFrameShape }
+        return frames.first { isOnOutline($0, point: point) }
+            ?? frames.first { hits(item: $0, point: point) }
+    }
+
+    private func isOnOutline(_ item: AnnotationItem, point: NSPoint) -> Bool {
+        guard item.kind == "rect" || item.kind == "ellipse" else { return false }
+        let tolerance = item.lineWidth / 2 + 3 / zoom
+        let outer = item.rect.insetBy(dx: -tolerance, dy: -tolerance)
+        let inner = item.rect.insetBy(dx: tolerance, dy: tolerance)
+        let tiny = item.rect.width <= 2 * tolerance || item.rect.height <= 2 * tolerance
+        if item.kind == "ellipse" {
+            return NSBezierPath(ovalIn: outer).contains(point) && (tiny || !NSBezierPath(ovalIn: inner).contains(point))
+        }
+        return outer.contains(point) && (tiny || !inner.contains(point))
+    }
+
     private func hitTest(point: NSPoint, session: AnnotateSession) -> AnnotationItem? {
         // 先测矢量对象，再测打码/聚光灯（后者面积大，容易挡住下层对象）。
         let ordered = Array(session.items.reversed())
+        if let outline = ordered.first(where: { isOnOutline($0, point: point) }) { return outline }
         for item in ordered where item.kind != "spotlight" && item.kind != "mosaic" {
             if hits(item: item, point: point) { return item }
         }
@@ -705,11 +945,32 @@ final class AnnotateCanvasView: NSView {
             cursor = .openHand
         } else if session.tool == .select {
             cursor = .arrow
+        } else if session.tool == .text {
+            cursor = .iBeam
         } else {
             cursor = .crosshair
         }
         addCursorRect(bounds, cursor: cursor)
         // 裁剪框内显示抓手光标，提示可拖动移动整框。
+        if !spaceDown, let selected = session.selectedItem,
+           selected.isFrameShape || session.activeText != nil {
+            let r = selected.rect
+            let origin = backgroundOrigin
+            let viewRect = NSRect(x: pan.x + (r.minX + origin.x) * zoom,
+                                  y: pan.y + (r.minY + origin.y) * zoom,
+                                  width: r.width * zoom, height: r.height * zoom)
+            addCursorRect(viewRect.intersection(bounds), cursor: .openHand)
+            for (edge, center) in sideHandles(for: selected) {
+                let x = pan.x + (center.x + origin.x) * zoom, y = pan.y + (center.y + origin.y) * zoom
+                addCursorRect(NSRect(x: x - 7, y: y - 7, width: 14, height: 14),
+                              cursor: edge == .left || edge == .right ? .resizeLeftRight : .resizeUpDown)
+            }
+            for corner in handles(for: selected) {
+                let point = corner.point(in: viewRect)
+                addCursorRect(NSRect(x: point.x - 7, y: point.y - 7, width: 14, height: 14),
+                              cursor: .crosshair)
+            }
+        }
         if session.tool == .crop, let rect = session.cropRect {
             let origin = backgroundOrigin
             let viewRect = NSRect(

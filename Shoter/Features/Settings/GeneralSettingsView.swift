@@ -107,7 +107,7 @@ struct GeneralSettingsView: View {
                 Toggle("直接打开标注编辑器", isOn: settingsBinding($afterOpenEditor) {
                     SettingsStore.shared.afterCaptureOpenEditor = $0
                 })
-                SettingsNote("四项可任意组合；全部关闭时截图只进入历史记录。复制内容的形式在「高级」面板的剪贴板模式里选。")
+                SettingsNote("卡片点 × 或闲置 1 分钟会放弃未保存的截图。未显示卡片且未打开编辑器时直接记录历史，按设置自动保存。编辑完成或复制后返回卡片。")
             }
         }
         .settingsFormStyle()

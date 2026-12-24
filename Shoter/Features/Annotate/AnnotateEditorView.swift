@@ -1,21 +1,22 @@
 import AppKit
 import SwiftUI
 
-/// 顶部标注工具、左侧图像操作、右侧背景检查器。面板切换时保留同一个画布。
+/// 顶部标注工具与图像操作、右侧背景检查器。面板切换时保留同一个画布。
 struct AnnotateEditorView: View {
     @ObservedObject var session: AnnotateSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var adjustingMosaic = false
+    @State private var resizingText = false
 
     var body: some View {
         VStack(spacing: 0) {
             topToolbar
             Divider()
             optionsBar
-                .background(.thinMaterial)
-            Divider()
+                .frame(minHeight: 40)
+                .background(Color(nsColor: .textBackgroundColor))
             HStack(spacing: 0) {
-                imageTools
-                Divider()
                 AnnotateCanvasRepresentable(session: session)
                     .frame(minWidth: 420, minHeight: 300)
                     .overlay(alignment: .bottom) {
@@ -39,77 +40,80 @@ struct AnnotateEditorView: View {
             bottomBar
         }
         .frame(minWidth: 820, minHeight: 580)
-        .background(SettingsPalette.wash)
-        .tint(SettingsPalette.accent)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .tint(Color.blue)
     }
 
     private var topToolbar: some View {
         HStack(spacing: 4) {
-            ForEach(AnnotateTool.toolbarTools, id: \.self) { tool in
-                if tool == .rect || tool == .text || tool == .pen {
-                    Divider().frame(height: 26).padding(.horizontal, 3)
-                }
-                toolButton(tool: tool)
-            }
-            Spacer(minLength: 6)
-            iconButton(symbol: "arrow.uturn.backward", help: "撤销 (⌘Z)",
-                       disabled: !session.canUndo) { session.undo() }
-            iconButton(symbol: "arrow.uturn.forward", help: "重做 (⇧⌘Z)",
-                       disabled: !session.canRedo) { session.redo() }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-    }
-
-    private var imageTools: some View {
-        VStack(spacing: 7) {
             toolButton(tool: .crop)
-            iconButton(symbol: "rotate.right", title: "旋转", help: "顺时针旋转 90°") {
-                session.transformBase(mode: "rotateCW")
-            }
-            iconButton(symbol: "arrow.left.and.right", title: "水平翻转", help: "水平翻转") {
-                session.transformBase(mode: "flipH")
-            }
-            iconButton(symbol: "arrow.up.and.down", title: "垂直翻转", help: "垂直翻转") {
-                session.transformBase(mode: "flipV")
-            }
-            Divider().frame(width: 34).padding(.vertical, 3)
-            iconButton(symbol: "photo.badge.plus", title: "叠图", help: "叠加图片 (⌘I)") {
+            iconButton(symbol: "photo.badge.plus", help: "叠加图片 (⌘I)") {
                 session.importOverlayImage()
             }
-            iconButton(symbol: "rectangle.on.rectangle.angled", title: "背景",
-                       help: "背景美化 (B)", selected: session.showBackgroundPanel) {
+            iconButton(symbol: "rectangle.on.rectangle.angled", help: "背景美化 (B)",
+                       selected: session.showBackgroundPanel) {
                 session.showBackgroundPanel.toggle()
             }
+            Menu {
+                Button("顺时针旋转 90°") { session.transformBase(mode: "rotateCW") }
+                Button("水平翻转") { session.transformBase(mode: "flipH") }
+                Button("垂直翻转") { session.transformBase(mode: "flipV") }
+            } label: { Image(systemName: "rotate.right") }
+            .menuStyle(.borderlessButton).fixedSize().help("旋转与翻转")
             Spacer(minLength: 0)
-        }
-        .padding(.vertical, 10)
-        .frame(width: 72)
-    }
-
-    private func toolButton(tool: AnnotateTool) -> some View {
-        iconButton(symbol: tool.symbolName, title: tool.compactTitle,
-                   help: "\(tool.title) (\(tool.shortcut))", selected: session.tool == tool,
-                   flexible: tool != .crop) {
-            session.selectTool(tool)
-        }
-    }
-
-    private func iconButton(symbol: String, title: String? = nil, help: String,
-                            selected: Bool = false, disabled: Bool = false,
-                            flexible: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.system(size: title == nil ? 14 : 16, weight: .semibold))
-                    .frame(height: 18)
-                if let title {
-                    Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1)
+            HStack(spacing: 0) {
+                ForEach(AnnotateTool.toolbarTools, id: \.self) { tool in
+                    if tool == .rect || tool == .text || tool == .pen {
+                        Divider().frame(height: 14)
+                    }
+                    toolButton(tool: tool)
                 }
             }
-            .frame(minWidth: flexible ? 43 : (title == nil ? 32 : 58),
-                   maxWidth: flexible ? 66 : (title == nil ? 32 : 58),
-                   minHeight: title == nil ? 32 : 46)
+            .background(.primary.opacity(0.06), in: Capsule())
+            Spacer(minLength: 0)
+            Button("另存为…") { session.saveAs() }
+                .buttonStyle(.bordered).help("另存为（⇧⌘S）")
+            Button("完成") { session.done() }
+                .buttonStyle(.borderedProminent).help("完成并关闭编辑器")
+        }
+        .padding(.leading, 86)
+        .padding(.trailing, 12)
+        .frame(height: 50)
+    }
+
+    @ViewBuilder
+    private func toolButton(tool: AnnotateTool) -> some View {
+        if tool == .mosaic {
+            let selected = session.tool == tool
+            Button { session.selectTool(tool) } label: {
+                Canvas { context, _ in
+                    let shades = [0.98, 0.42, 0.75, 0.48, 0.86, 0.30, 0.78, 0.36, 1.0]
+                    for (index, opacity) in shades.enumerated() {
+                        let cell = CGRect(x: index % 3 * 5, y: index / 3 * 5, width: 5, height: 5)
+                        context.fill(Path(cell), with: .color((selected ? Color.white : Color.primary).opacity(opacity)))
+                    }
+                }
+                .frame(width: 15, height: 15)
+                .clipShape(RoundedRectangle(cornerRadius: 2))
+                .frame(width: 32, height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(EditorButtonStyle(selected: selected))
+            .accessibilityLabel("马赛克与遮挡")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .help("马赛克、模糊与纯色遮挡 (P)")
+        } else {
+            iconButton(symbol: tool.symbolName, help: "\(tool.title) (\(tool.shortcut))",
+                       selected: session.tool == tool) { session.selectTool(tool) }
+        }
+    }
+
+    private func iconButton(symbol: String, help: String, selected: Bool = false,
+                            disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 32, height: 28)
         }
         .buttonStyle(EditorButtonStyle(selected: selected))
         .disabled(disabled)
@@ -118,7 +122,6 @@ struct AnnotateEditorView: View {
         .help(help)
     }
 
-    /// 顶部「颜色」切换按钮：当前颜色圆点 + 文字 + 展开箭头。
     private var colorToggleButton: some View {
         Button {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
@@ -140,22 +143,24 @@ struct AnnotateEditorView: View {
         }
         .buttonStyle(EditorButtonStyle(selected: session.showColorBar))
         .accessibilityValue(session.showColorBar ? "展开" : "收起")
-        .help(session.showColorBar ? "收起色彩选择" : "展开色彩选择（色板/取色/线宽）")
+        .help(session.showColorBar ? "收起色彩选择" : "展开色彩选择（色板/取色）")
     }
 
     // MARK: - 工具选项行（色彩栏默认隐藏 + 上下文选项常显）
 
     private var optionsBar: some View {
         VStack(spacing: 0) {
-            contextualBar
-            if session.showColorBar {
+            if session.tool != .select || session.selectedItem != nil || session.editingText {
+                contextualBar.background(.thinMaterial)
+            }
+            if session.showColorBar && contextTool != .mosaic {
                 Divider()
                 colorBar.transition(.opacity)
             }
         }
     }
 
-    /// 色彩选择行：预设色板 + 自定义取色 + 线宽。默认隐藏，
+    /// 色彩选择行：预设色板 + 自定义取色。默认隐藏，
     /// 点顶部「颜色」按钮手动展开，再点收起。
     private var colorBar: some View {
         HStack(spacing: 8) {
@@ -171,7 +176,7 @@ struct AnnotateEditorView: View {
                             Circle().stroke(Color.secondary.opacity(0.42), lineWidth: 0.6)
                         )
                         .overlay(
-                            Circle().stroke(SettingsPalette.accent, lineWidth: 2)
+                            Circle().stroke(Color.blue, lineWidth: 2)
                                 .padding(-2.5)
                                 .opacity(session.colorHex.uppercased() == hex ? 1 : 0)
                         )
@@ -187,19 +192,6 @@ struct AnnotateEditorView: View {
                 .frame(width: 34)
                 .help("自定义颜色")
 
-            Divider().frame(height: 22)
-
-            Text("线宽")
-                .font(.system(size: 12))
-                .foregroundColor(.secondary)
-            Slider(value: $session.lineWidth, in: 1...40, step: 1)
-                .frame(width: 110)
-                .accessibilityLabel("线宽")
-            Text("\(Int(session.lineWidth))")
-                .font(.system(size: 12, design: .monospaced))
-                .frame(width: 22, alignment: .leading)
-                .help("线宽（= / - 增减）")
-
             Spacer()
         }
         .padding(.horizontal, 16)
@@ -210,8 +202,20 @@ struct AnnotateEditorView: View {
     /// 不随色彩栏隐藏，保证裁剪应用等按钮始终可达。
     private var contextualBar: some View {
         HStack(spacing: 8) {
-            colorToggleButton
-            Divider().frame(height: 17).padding(.horizontal, 3)
+            if contextTool != .mosaic {
+                colorToggleButton
+                Divider().frame(height: 17).padding(.horizontal, 3)
+            }
+            if session.showsStrokeWidth {
+                Text("线宽").font(.system(size: 12)).foregroundStyle(.secondary)
+                Slider(value: Binding(get: { session.strokeWidth }, set: { session.setStrokeWidth($0) }),
+                       in: session.widthRange, step: 1, onEditingChanged: session.editingWidth)
+                    .frame(width: 130)
+                    .accessibilityLabel("线宽")
+                    .help("调整当前线宽（= / -）")
+                Text("\(Int(session.strokeWidth))").monospacedDigit().frame(width: 24)
+                Divider().frame(height: 17)
+            }
             contextualOptions
             Spacer(minLength: 0)
         }
@@ -223,13 +227,20 @@ struct AnnotateEditorView: View {
     private var customColorBinding: Binding<Color> {
         Binding(
             get: { Color(nsColor: AnnotateColor.nsColor(hex: session.colorHex)) },
-            set: { session.colorHex = AnnotateColor.hex(from: NSColor($0)) }
+            set: { session.applyColorToSelected(AnnotateColor.hex(from: NSColor($0))) }
         )
+    }
+
+    private var contextTool: AnnotateTool {
+        if session.editingText || session.activeText != nil { return .text }
+        if session.activeMosaic != nil { return .mosaic }
+        if session.selectedItem?.isFrameShape == true { return .select }
+        return session.tool
     }
 
     @ViewBuilder
     private var contextualOptions: some View {
-        switch session.tool {
+        switch contextTool {
         case .arrow:
             Picker("箭头样式", selection: $session.arrowStyle) {
                 Text("标准").tag("standard")
@@ -240,34 +251,63 @@ struct AnnotateEditorView: View {
             .labelsHidden()
             .frame(width: 200)
         case .mosaic:
-            Picker("打码模式", selection: $session.mosaicMode) {
-                Text("像素马赛克").tag("pixelate")
-                Text("高斯模糊").tag("blur")
+            let mode = session.activeMosaic?.style ?? session.mosaicMode
+            let strength = session.activeMosaic?.strength ?? session.mosaicStrength
+            Picker("打码模式", selection: Binding(get: {
+                session.activeMosaic?.style ?? session.mosaicMode
+            }, set: { session.updateMosaic(mode: $0) })) {
+                Text("马赛克").tag("pixelate")
+                Text("模糊").tag("blur")
+                Text("纯色遮挡").tag("solid")
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 180)
-            Text("强度")
-                .font(.system(size: 12))
-                .foregroundColor(.secondary)
-            Slider(value: $session.mosaicStrength, in: 2...48, step: 1)
-                .frame(width: 110)
-            Text("\(Int(session.mosaicStrength))")
-                .font(.system(size: 12, design: .monospaced))
-                .frame(width: 24, alignment: .leading)
+            .frame(width: 222)
+            if mode == "solid" {
+                hintText("黑色覆盖 · 分享时导出图片，工程保留原图")
+            } else {
+                Text("强度").font(.system(size: 12)).foregroundColor(.secondary)
+                Slider(value: Binding(get: {
+                    session.activeMosaic?.strength ?? session.mosaicStrength
+                }, set: { value in
+                    session.updateMosaic(strength: value, snapshot: !adjustingMosaic)
+                    adjustingMosaic = true
+                }), in: 2...48, step: 1, onEditingChanged: { if !$0 { adjustingMosaic = false } })
+                    .frame(width: 130)
+                Text("\(Int(strength))").monospacedDigit().frame(width: 24)
+                hintText(session.activeMosaic == nil ? "拖动框选打码区域" : "拖动移动 · 拖角缩放")
+            }
+            if session.activeMosaic != nil {
+                Button("删除") { session.deleteSelected() }
+            }
         case .text:
             Text("字号")
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)
-            Slider(value: $session.textFontSize, in: 12...96, step: 1)
+            Slider(value: Binding(get: { session.activeText?.fontSize ?? session.textFontSize },
+                                  set: { value in
+                session.updateText(size: value, snapshot: !resizingText)
+                resizingText = true
+            }), in: 6...240, step: 1, onEditingChanged: { if !$0 { resizingText = false } })
                 .frame(width: 110)
-            Text("\(Int(session.textFontSize))")
+            Text("\(Int(session.activeText?.fontSize ?? session.textFontSize))")
                 .font(.system(size: 12, design: .monospaced))
                 .frame(width: 26, alignment: .leading)
-            Toggle("底色标签", isOn: $session.textLabelStyle)
+            Toggle("底色标签", isOn: Binding(get: {
+                session.activeText.map { $0.style == "label" } ?? session.textLabelStyle
+            }, set: { session.updateText(label: $0) }))
                 .toggleStyle(.switch)
                 .font(.system(size: 12))
-            hintText("点击画布输入文本，双击已有文本可编辑")
+            if session.editingText {
+                hintText("回车确认 · ⇧回车换行 · Esc 取消")
+                Button("确认") { session.canvas?.finishText() }
+            } else if session.activeText != nil {
+                hintText("拖动移动 · 拖角缩放 · 双击编辑")
+                Button("复制标注") { session.duplicateSelected() }
+                Button("删除") { session.deleteSelected() }
+            } else {
+                hintText("点击截图直接输入文字")
+            }
         case .counter:
             Text("下一个序号 \(session.nextCounter)")
                 .font(.system(size: 12))
@@ -307,7 +347,11 @@ struct AnnotateEditorView: View {
             Button("删除") { session.deleteSelected() }
                 .disabled(session.selectedID == nil)
                 .font(.system(size: 12))
-            hintText("拖拽移动，右下角手柄缩放，空白处拖拽平移")
+            if session.selectedItem?.isFrameShape == true {
+                hintText(session.tool.drawsFrame ? "拖动移动 · 拖点缩放 · ⌥ 拖动叠画" : "拖动移动 · 拖点缩放")
+            } else {
+                hintText("拖拽移动，右下角手柄缩放，空白处拖拽平移")
+            }
         default:
             hintText("拖拽绘制，按住 Shift 约束形状")
         }
@@ -405,7 +449,7 @@ struct AnnotateEditorView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 7)
                         .stroke(session.background.presetID == id
-                                ? SettingsPalette.accent : Color.secondary.opacity(0.35),
+                                ? Color.blue : Color.secondary.opacity(0.35),
                                 lineWidth: session.background.presetID == id ? 2.5 : 0.5)
                 )
                 Text(name)
@@ -465,6 +509,11 @@ struct AnnotateEditorView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 10) {
+            iconButton(symbol: "arrow.uturn.backward", help: "撤销 (⌘Z)",
+                       disabled: !session.canUndo && !session.editingText) { session.undo() }
+            iconButton(symbol: "arrow.uturn.forward", help: "重做 (⇧⌘Z)",
+                       disabled: !session.canRedo) { session.redo() }
+            Divider().frame(height: 16)
             // 左下角缩放
             Button {
                 session.canvas?.zoomBy(factor: 0.8)
@@ -508,8 +557,8 @@ struct AnnotateEditorView: View {
             }
             .padding(.horizontal, 13)
             .padding(.vertical, 8)
-            .background(Capsule().fill(SettingsPalette.wash))
-            .overlay(Capsule().stroke(SettingsPalette.accent.opacity(0.50), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .background(Capsule().fill(Color(nsColor: .windowBackgroundColor)))
+            .overlay(Capsule().stroke(Color.secondary.opacity(0.24)))
             .onDrag {
                 if let url = session.dragFileURL(),
                    let provider = NSItemProvider(contentsOf: url) {
@@ -528,29 +577,13 @@ struct AnnotateEditorView: View {
             bottomButton(symbol: "pin.fill", title: "贴图", help: "贴图到屏幕") {
                 session.pinComposite()
             }
-            bottomButton(symbol: "doc.on.doc", title: "复制", help: "复制合成图") {
+            bottomButton(symbol: "doc.on.doc", title: "复制", help: "复制合成图并返回小卡片（⇧⌘C）") {
                 session.copyComposite()
-            }
-            bottomButton(symbol: "square.and.arrow.down", title: "另存为",
-                         help: "另存为（⇧⌘S）") {
-                session.saveAs()
             }
             bottomButton(symbol: "folder.badge.plus", title: "工程",
                          help: "保存 .shoter 工程包") {
                 session.saveProject()
             }
-            Button {
-                session.done()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "checkmark")
-                    Text("完成")
-                }
-                .font(.system(size: 13, weight: .bold))
-                .frame(width: 82, height: 34)
-            }
-            .buttonStyle(EditorButtonStyle(selected: true))
-            .help("完成并关闭编辑器")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -559,31 +592,14 @@ struct AnnotateEditorView: View {
     private func bottomButton(symbol: String, title: String, help: String,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: symbol)
-                    .font(.system(size: 14))
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .frame(width: 48, height: 40)
+            Image(systemName: symbol)
+                .font(.system(size: 14))
+                .frame(width: 36, height: 28)
+                .background(.background, in: Capsule())
+                .accessibilityLabel(title)
         }
         .buttonStyle(EditorButtonStyle())
         .help(help)
-    }
-}
-
-private extension AnnotateTool {
-    var compactTitle: String {
-        switch self {
-        case .select: return "选择"
-        case .rect: return "矩形"
-        case .filledRect: return "填充"
-        case .mosaic: return "打码"
-        case .spotlight: return "高亮"
-        case .counter: return "序号"
-        case .pen: return "画笔"
-        default: return title
-        }
     }
 }
 
@@ -603,12 +619,9 @@ private struct EditorButtonStyle: ButtonStyle {
             .foregroundStyle(selected ? Color.white : Color.primary)
             .background {
                 if selected {
-                    shape.fill(SettingsPalette.lens)
-                        .overlay(shape.fill(Color.black.opacity(0.09)))
-                        .overlay(shape.strokeBorder(.white.opacity(0.46), lineWidth: 1))
-                        .shadow(color: SettingsPalette.accent.opacity(0.26), radius: 4, y: 2)
+                    shape.fill(Color.blue)
                 } else if hovered && enabled {
-                    shape.fill(SettingsPalette.accent.opacity(0.12))
+                    shape.fill(Color.blue.opacity(0.12))
                 }
             }
             .contentShape(shape)

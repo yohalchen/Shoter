@@ -47,7 +47,7 @@ extension SettingsStore {
     }
 
     var playShutterSound: Bool {
-        get { boolValue("playShutterSound", true) }
+        get { boolValue("playShutterSound", false) }
         set { store.set(newValue, forKey: "playShutterSound") }
     }
 
@@ -77,16 +77,6 @@ extension SettingsStore {
     }
 
     // MARK: - Quick Access
-
-    var cardAutoCloseEnabled: Bool {
-        get { boolValue("cardAutoCloseEnabled", false) }
-        set { store.set(newValue, forKey: "cardAutoCloseEnabled") }
-    }
-
-    var cardAutoCloseDelay: Double {
-        get { doubleValue("cardAutoCloseDelay", 6) }
-        set { store.set(newValue, forKey: "cardAutoCloseDelay") }
-    }
 
     var cardCloseAfterDrag: Bool {
         get { boolValue("cardCloseAfterDrag", false) }
@@ -259,7 +249,7 @@ extension SettingsStore {
     }
 
     var clipboardMode: String {
-        get { stringValue("clipboardMode", "both") }
+        get { stringValue("clipboardMode", "image") }
         set { store.set(newValue, forKey: "clipboardMode") }
     }
 

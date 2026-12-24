@@ -38,6 +38,7 @@ struct AnnotateSettingsView: View {
                 }) {
                     Text("像素马赛克").tag("pixelate")
                     Text("高斯模糊").tag("blur")
+                    Text("纯色遮挡").tag("solid")
                 }
                 .pickerStyle(.segmented)
 
@@ -49,7 +50,7 @@ struct AnnotateSettingsView: View {
                     value: settingsBinding($mosaicStrength) {
                         SettingsStore.shared.mosaicStrength = $0
                     },
-                    in: 2...40,
+                    in: 2...48,
                     step: 1
                 ) {
                     Text("打码强度")
@@ -58,7 +59,8 @@ struct AnnotateSettingsView: View {
                 } maximumValueLabel: {
                     Text("强").font(.caption).foregroundColor(.secondary)
                 }
-                SettingsNote("像素马赛克带随机化、更难逆向还原，适合遮账号与金额；高斯模糊观感柔和。强度越大遮得越彻底。")
+                .disabled(mosaicStyle == "solid")
+                SettingsNote("马赛克与模糊用于弱化细节。敏感内容建议用纯色遮挡，检查导出图片后再分享。工程文件保留原图。")
             }
 
             Section("工程与画笔") {

@@ -25,12 +25,12 @@ final class AnnotateWindowController: NSObject, NSWindowDelegate {
 
     // MARK: - 契约 API
 
-    func open(image: NSImage, sourceName: String, onDone: ((NSImage) -> Void)?) {
-        openEditor(image: image, sourceName: sourceName, items: [],
-                   background: nil, onDone: onDone)
+    func open(image: NSImage, sourceName: String, layers: EditedCapture? = nil, onDone: ((EditedCapture) -> Void)?) {
+        openEditor(image: layers?.base ?? image, sourceName: sourceName, items: layers?.items ?? [],
+                   background: layers?.background, onDone: onDone)
     }
 
-    func openProject(url: URL, onDone: ((NSImage) -> Void)?) {
+    func openProject(url: URL, onDone: ((EditedCapture) -> Void)?) {
         do {
             let project = try ShoterProject.load(from: url)
             let name = url.deletingPathExtension().lastPathComponent
@@ -84,6 +84,21 @@ final class AnnotateWindowController: NSObject, NSWindowDelegate {
         openEditor(image: image, sourceName: "示例图片",
                    items: [spotlight1, spotlight2, rect, arrow, text, counter],
                    background: nil, onDone: nil) { session in
+            if CommandLine.arguments.contains("--demo-editor-mosaic") {
+                session.selectTool(.mosaic)
+                session.mosaicMode = "pixelate"
+                var mask = AnnotationItem(kind: "mosaic")
+                mask.style = "pixelate"
+                mask.strength = 9
+                mask.rect = NSRect(x: 103, y: 341, width: 326, height: 40)
+                session.addItem(mask)
+            }
+            if CommandLine.arguments.contains("--demo-frame") {
+                session.selectTool(.rect)
+                session.selectItem(rect)
+                session.setStrokeWidth(8)
+                session.showColorBar = true
+            }
             if showColors {
                 session.showColorBar = true
             }
@@ -149,7 +164,7 @@ final class AnnotateWindowController: NSObject, NSWindowDelegate {
     private func openEditor(image: NSImage, sourceName: String,
                             items: [AnnotationItem],
                             background: BackgroundSettings?,
-                            onDone: ((NSImage) -> Void)?,
+                            onDone: ((EditedCapture) -> Void)?,
                             configure: ((AnnotateSession) -> Void)? = nil) {
         let session = AnnotateSession(image: image, sourceName: sourceName,
                                       items: items, background: background)
@@ -165,7 +180,7 @@ final class AnnotateWindowController: NSObject, NSWindowDelegate {
         let windowHeight = min(max(image.size.height + 260, 640), visible.height - 40)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: windowWidth, height: windowHeight),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false)
         window.title = sourceName.isEmpty ? "标注编辑" : "标注编辑 — \(sourceName)"
@@ -173,7 +188,11 @@ final class AnnotateWindowController: NSObject, NSWindowDelegate {
         window.delegate = self
         window.contentMinSize = NSSize(width: 820, height: 580)
         window.center()
-        window.contentView = NSHostingView(rootView: AnnotateEditorView(session: session))
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        let host = NSHostingView(rootView: AnnotateEditorView(session: session))
+        host.safeAreaRegions = []
+        window.contentView = host
         session.window = window
         session.closeWindow = { [weak window] in
             window?.close()
@@ -189,6 +208,13 @@ final class AnnotateWindowController: NSObject, NSWindowDelegate {
             session?.canvas?.fitToWindow()
             if let canvas = session?.canvas {
                 window.makeFirstResponder(canvas)
+                #if DEBUG
+                if CommandLine.arguments.contains("--demo-editor-input") {
+                    session?.selectTool(.text)
+                    canvas.beginText(at: NSPoint(x: 105, y: 120))
+                    (window.firstResponder as? NSTextView)?.insertText("直接在截图上输入", replacementRange: NSRange(location: NSNotFound, length: 0))
+                }
+                #endif
             }
         }
     }
@@ -208,6 +234,27 @@ final class AnnotateWindowController: NSObject, NSWindowDelegate {
     private func installKeyMonitor(session: AnnotateSession, window: NSWindow) -> Any? {
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak session, weak window] event in
             guard let session, let window, event.window === window else {
+                return event
+            }
+            if session.editingText, !(window.firstResponder is NSTextView) {
+                session.canvas?.restoreInputFocus()
+            }
+            if let input = window.firstResponder as? NSTextView {
+                if event.type == .keyDown, event.modifierFlags.contains(.command),
+                   !input.hasMarkedText() {
+                    switch event.charactersIgnoringModifiers?.lowercased() {
+                    case "a": input.selectAll(nil)
+                    case "c": input.copy(nil)
+                    case "v": input.pasteAsPlainText(nil)
+                    case "x": input.cut(nil)
+                    case "z":
+                        if event.modifierFlags.contains(.shift) { input.undoManager?.redo() }
+                        else { input.undoManager?.undo() }
+                    case "s": session.saveAs()
+                    default: return event
+                    }
+                    return nil
+                }
                 return event
             }
             // 空格平移：按下/松开切换画布状态。
@@ -256,6 +303,14 @@ final class AnnotateWindowController: NSObject, NSWindowDelegate {
                 }
             }
 
+            if (123...126).contains(event.keyCode), (session.tool == .select || session.tool.drawsFrame),
+               let index = session.items.firstIndex(where: { $0.id == session.selectedID }) {
+                let step: CGFloat = modifiers.contains(.shift) ? 10 : 1
+                if !event.isARepeat { session.pushUndo() }
+                session.moveItem(at: index, dx: event.keyCode == 123 ? -step : event.keyCode == 124 ? step : 0,
+                                 dy: event.keyCode == 125 ? -step : event.keyCode == 126 ? step : 0)
+                return nil
+            }
             // 删除键
             if event.keyCode == 51 || event.keyCode == 117 {
                 session.deleteSelected()
@@ -265,6 +320,9 @@ final class AnnotateWindowController: NSObject, NSWindowDelegate {
             if event.keyCode == 36 || event.keyCode == 76 {
                 if session.tool == .crop {
                     session.applyCrop()
+                    return nil
+                } else if let item = session.activeText {
+                    session.canvas?.beginText(at: item.rect.origin, existing: item)
                     return nil
                 }
                 return event

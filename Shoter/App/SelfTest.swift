@@ -41,6 +41,250 @@ enum SelfTest {
             let plain = AnnotationRenderer.render(base: base, items: [], background: nil)
             check("annotate-render-plain", plain.size.width > 0 && plain.size.height > 0)
 
+            do {
+                let image = makeSolidImage(size: NSSize(width: 480, height: 300), color: .white)
+                let session = AnnotateSession(image: image, sourceName: "inline", background: BackgroundSettings.none)
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
+                                      styleMask: .titled, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                let canvas = AnnotateCanvasView(frame: window.contentLayoutRect)
+                window.contentView = canvas
+                session.canvas = canvas
+                canvas.session = session
+                canvas.fitToWindow()
+                check("text-natural-size", canvas.zoom == 1)
+                @MainActor func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1) {
+                    let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x + 160, y: y + 100),
+                        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                        eventNumber: 1, clickCount: clicks, pressure: 1)!
+                    switch type {
+                    case .leftMouseDown: canvas.mouseDown(with: event)
+                    case .leftMouseDragged: canvas.mouseDragged(with: event)
+                    default: canvas.mouseUp(with: event)
+                    }
+                }
+                session.selectTool(.text)
+                mouse(.leftMouseDown, 50, 220)
+                mouse(.leftMouseUp, 50, 220)
+                let input = window.firstResponder as? NSTextView
+                check("text-inline-focus", input != nil && input?.superview === canvas)
+                input?.insertText("中文 Test", replacementRange: NSRange(location: NSNotFound, length: 0))
+                @MainActor func key(_ code: UInt16, shift: Bool = false) {
+                    let event = NSEvent.keyEvent(with: .keyDown, location: .zero,
+                        modifierFlags: shift ? .shift : [], timestamp: 0, windowNumber: window.windowNumber,
+                        context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
+                        keyCode: code)!
+                    window.firstResponder?.keyDown(with: event)
+                }
+                key(36, shift: true)
+                input?.insertText("第二行", replacementRange: NSRange(location: NSNotFound, length: 0))
+                key(36)
+                check("text-multiline", session.activeText?.text == "中文 Test\n第二行",
+                      "count=\(session.items.count)")
+                if let item = session.activeText {
+                    let r = item.rect
+                    mouse(.leftMouseDown, r.midX, r.midY)
+                    mouse(.leftMouseDragged, r.midX + 24, r.midY - 10)
+                    mouse(.leftMouseUp, r.midX + 24, r.midY - 10)
+                    let moved = session.items[0].rect
+                    check("text-move", moved == r.offsetBy(dx: 24, dy: -10))
+                    mouse(.leftMouseDown, moved.maxX, moved.minY)
+                    mouse(.leftMouseDragged, moved.maxX + 50, moved.minY - 20)
+                    mouse(.leftMouseUp, moved.maxX + 50, moved.minY - 20)
+                    check("text-resize", session.items[0].fontSize > item.fontSize)
+                    session.undo()
+                    check("text-resize-undo", session.items.first?.rect == moved)
+                    mouse(.leftMouseDown, moved.midX, moved.midY, clicks: 2)
+                    let edit = window.firstResponder as? NSTextView
+                    edit?.string = "discard"
+                    key(53)
+                    check("text-double-click-cancel", edit != nil && session.items.first?.text == item.text)
+                    session.updateText(size: 36, label: true)
+                    check("text-style", session.activeText?.style == "label" && session.activeText?.fontSize == 36)
+                    let styled = session.items[0].rect
+                    mouse(.leftMouseDown, styled.minX, styled.maxY)
+                    mouse(.leftMouseDragged, styled.minX - 12, styled.maxY + 8)
+                    mouse(.leftMouseUp, styled.minX - 12, styled.maxY + 8)
+                    check("text-opposite-anchor", session.items[0].fontSize > 36 &&
+                          abs(session.items[0].rect.maxX - styled.maxX) < 0.01 &&
+                          abs(session.items[0].rect.minY - styled.minY) < 0.01)
+                    canvas.setZoom(1.5)
+                    canvas.beginText(at: .zero, existing: session.items[0])
+                    check("text-zoom", (window.firstResponder as? NSTextView)?.font?.pointSize ==
+                          session.items[0].fontSize * 1.5)
+                    (window.firstResponder as? NSTextView)?.string = "导出前确认"
+                    var result: NSImage?
+                    session.onDone = { result = $0.composite }
+                    session.done()
+                    check("text-done", result != nil && session.items.count == 1 &&
+                          session.items.first?.text == "导出前确认" && !session.editingText)
+                }
+                canvas.fitToWindow()
+                session.selectTool(.mosaic)
+                session.updateMosaic(mode: "pixelate", strength: 9)
+                mouse(.leftMouseDown, 140, 90)
+                mouse(.leftMouseDragged, 340, 210)
+                mouse(.leftMouseUp, 340, 210)
+                check("mosaic-draw", session.activeMosaic?.rect == NSRect(x: 140, y: 90, width: 200, height: 120))
+                session.updateMosaic(mode: "blur", strength: 18)
+                check("mosaic-restyle", session.activeMosaic?.style == "blur" && session.activeMosaic?.strength == 18)
+                mouse(.leftMouseDown, 140, 210)
+                mouse(.leftMouseDragged, 120, 230)
+                mouse(.leftMouseUp, 120, 230)
+                check("mosaic-resize", session.activeMosaic?.rect == NSRect(x: 120, y: 90, width: 220, height: 140))
+                if let mask = session.activeMosaic {
+                    let pattern = AnnotateImageUtil.makeImage(pointSize: image.size, scale: 2) { rect in
+                        NSColor.white.setFill()
+                        rect.fill()
+                        NSColor.black.setFill()
+                        NSRect(x: 239, y: 0, width: 2, height: 300).fill()
+                    }
+                    var effect = mask
+                    for mode in ["pixelate", "blur"] {
+                        effect.style = mode
+                        let output = AnnotationRenderer.render(base: pattern, items: [effect], background: nil)
+                        let center = brightness(of: output, fractionX: 0.5)
+                        check("mosaic-" + mode, center > 0.2 && brightness(of: output, fractionX: 0.1) > 0.99)
+                    }
+                    session.updateMosaic(mode: "solid")
+                    var overlay = AnnotationItem(kind: "filledRect")
+                    overlay.colorHex = "#FFFFFF"
+                    overlay.rect = mask.rect
+                    let output = AnnotationRenderer.render(base: image, items: [session.items.last!, overlay], background: nil)
+                    check("mosaic-solid-over-overlay", brightness(of: output, fractionX: 0.5) == 0 &&
+                          brightness(of: output, fractionX: 0.1) > 0.99)
+                    session.undo()
+                    check("mosaic-undo", session.items.last?.style == "blur")
+                }
+                session.selectTool(.rect)
+                session.setStrokeWidth(4)
+                mouse(.leftMouseDown, 30, 20)
+                mouse(.leftMouseDragged, 190, 65)
+                mouse(.leftMouseUp, 190, 65)
+                let first = session.selectedID
+                session.editingWidth(true)
+                session.setStrokeWidth(6)
+                session.setStrokeWidth(8)
+                session.editingWidth(false)
+                check("frame-live-width", session.selectedItem?.lineWidth == 8 &&
+                      session.selectedItem?.rect == NSRect(x: 30, y: 20, width: 160, height: 45))
+                session.undo()
+                check("frame-width-one-undo", session.selectedID == first && session.strokeWidth == 4)
+                session.redo()
+                session.applyColorToSelected("#FFCC00")
+                mouse(.leftMouseDown, 250, 15)
+                mouse(.leftMouseDragged, 440, 75)
+                mouse(.leftMouseUp, 440, 75)
+                session.applyColorToSelected("#FF2D55")
+                session.setStrokeWidth(16)
+                let second = session.selectedItem
+                mouse(.leftMouseDown, 80, 45)
+                mouse(.leftMouseUp, 80, 45)
+                check("frame-reselect", session.selectedID == first && session.colorHex == "#FFCC00" &&
+                      session.strokeWidth == 8 && session.tool == .rect)
+                session.adjustLineWidth(by: -1)
+                session.applyColorToSelected("#34C759")
+                check("frame-isolated-style", session.items.last == second && session.selectedItem?.lineWidth == 7 &&
+                      session.selectedItem?.colorHex == "#34C759")
+                mouse(.leftMouseDown, 30, 65)
+                mouse(.leftMouseDragged, 20, 80)
+                mouse(.leftMouseUp, 20, 80)
+                check("frame-corner-resize", session.selectedItem?.rect == NSRect(x: 20, y: 20, width: 170, height: 60))
+                mouse(.leftMouseDown, 190, 50)
+                mouse(.leftMouseDragged, 210, 50)
+                mouse(.leftMouseUp, 210, 50)
+                check("frame-edge-resize", session.selectedItem?.rect == NSRect(x: 20, y: 20, width: 190, height: 60))
+                mouse(.leftMouseDown, 67, 45)
+                mouse(.leftMouseDragged, 77, 48)
+                mouse(.leftMouseUp, 77, 48)
+                check("frame-move", session.selectedItem?.rect == NSRect(x: 30, y: 23, width: 190, height: 60))
+                session.deleteSelected()
+                check("frame-delete", !session.items.contains { $0.id == first } && session.items.last == second)
+                session.undo()
+                check("frame-delete-undo", session.selectedID == first && session.selectedItem?.lineWidth == 7)
+                var savedLayers: EditedCapture?
+                session.onDone = { savedLayers = $0 }
+                let testBoard = NSPasteboard.withUniqueName()
+                session.copyComposite(pasteboard: testBoard)
+                testBoard.releaseGlobally()
+                if let savedLayers {
+                    let reopened = AnnotateSession(image: savedLayers.base, sourceName: "reopen",
+                                                   items: savedLayers.items, background: savedLayers.background)
+                    canvas.session = reopened
+                    reopened.canvas = canvas
+                    mouse(.leftMouseDown, 65, 40)
+                    mouse(.leftMouseUp, 65, 40)
+                    reopened.setStrokeWidth(3)
+                    check("frame-reopen-card", reopened.selectedID == first && reopened.selectedItem?.lineWidth == 3 &&
+                          reopened.baseImage === image && reopened.items.last == second)
+                } else {
+                    check("frame-reopen-card", false)
+                }
+                let geometry = AnnotateSession(image: image, sourceName: "geometry", background: BackgroundSettings.none)
+                canvas.session = geometry
+                geometry.canvas = canvas
+                geometry.selectTool(.rect)
+                mouse(.leftMouseDown, 100, 100)
+                mouse(.leftMouseDragged, 300, 200)
+                mouse(.leftMouseUp, 300, 200)
+                var handlesOK = true
+                for x: CGFloat in [100, 200, 300] {
+                    for y: CGFloat in [100, 150, 200] where x != 200 || y != 150 {
+                        let dx = (x - 200) / 10, dy = (y - 150) / 5
+                        mouse(.leftMouseDown, x, y)
+                        mouse(.leftMouseDragged, x + dx, y + dy)
+                        mouse(.leftMouseUp, x + dx, y + dy)
+                        let expected = NSRect(x: 100 + min(dx, 0), y: 100 + min(dy, 0),
+                                              width: 200 + abs(dx), height: 100 + abs(dy))
+                        handlesOK = handlesOK && geometry.items.count == 1 && geometry.selectedItem?.rect == expected
+                        geometry.undo()
+                    }
+                }
+                check("frame-eight-handles", handlesOK)
+                geometry.applyColorToSelected("#000000")
+                @MainActor func exportedStroke(_ width: Double) -> Int {
+                    geometry.setStrokeWidth(width)
+                    guard let data = ImageExporter.pngData(from: geometry.compositeImage()),
+                          let rep = NSBitmapImageRep(data: data) else { return -1 }
+                    return (70..<130).filter { x in
+                        guard let pixel = rep.colorAt(x: x, y: 150)?.usingColorSpace(.sRGB) else { return false }
+                        return pixel.redComponent < 0.5
+                    }.count
+                }
+                let narrow = exportedStroke(4), wide = exportedStroke(16)
+                check("frame-export-pixels", narrow == 4 && wide == 16, "narrow=\(narrow) wide=\(wide)")
+                // Retina image with an explicit 2x pixel scale. Compare the shared preview
+                // renderer against the encoded PNG at the middle of the left edge.
+                let retina = AnnotateImageUtil.makeImage(pointSize: image.size, scale: 2) { rect in
+                    NSColor.white.setFill()
+                    rect.fill()
+                }
+                func retinaWidths(_ width: Double) -> (Int, Int, Int) {
+                    guard var item = geometry.selectedItem else { return (-1, -1, -1) }
+                    item.lineWidth = width
+                    let preview = AnnotateImageUtil.makeImage(pointSize: retina.size, scale: 2) { _ in
+                        AnnotationRenderer.drawAnnotated(base: retina, items: [item], useCache: false)
+                    }
+                    let exported = AnnotationRenderer.renderAnnotated(base: retina, items: [item], useCache: false)
+                    func stroke(_ image: NSImage) -> (Int, Int) {
+                        guard let data = ImageExporter.pngData(from: image),
+                              let rep = NSBitmapImageRep(data: data) else { return (-1, -1) }
+                        let count = (140..<260).filter { x in
+                            guard let color = rep.colorAt(x: x, y: 300)?.usingColorSpace(.sRGB) else { return false }
+                            return color.redComponent < 0.5
+                        }.count
+                        return (count, rep.pixelsWide)
+                    }
+                    let p = stroke(preview), e = stroke(exported)
+                    return (p.0, e.0, e.1)
+                }
+                let retinaNarrow = retinaWidths(4), retinaWide = retinaWidths(16)
+                check("frame-export-retina-preview", retinaNarrow.0 == 8 && retinaNarrow.1 == 8 &&
+                      retinaWide.0 == 32 && retinaWide.1 == 32 && retinaNarrow.2 == 960 && retinaWide.2 == 960,
+                      "4pt preview/export=\(retinaNarrow.0)/\(retinaNarrow.1), 16pt=\(retinaWide.0)/\(retinaWide.1)")
+                window.close()
+            }
+
             // 2. .shoter 工程往返
             do {
                 let directory = FileManager.default.temporaryDirectory
@@ -179,7 +423,7 @@ enum SelfTest {
                 "initial=\(Int(initial.width))x\(Int(initial.height)) ratio=\(String(format: "%.3f", ratioRect.width / ratioRect.height))"
             )
 
-            // 10. 卡片 × 删除：临时文件移入废纸篓 + 历史条目删除往返
+            // 10. 历史删除：临时文件移入废纸篓 + 历史条目删除往返
             let trashProbe = FileManager.default.temporaryDirectory
                 .appendingPathComponent("ShoterSelfTest-trash-\(UUID().uuidString).txt")
             try? "shoter".write(to: trashProbe, atomically: true, encoding: .utf8)
@@ -224,6 +468,13 @@ enum SelfTest {
             check("pending-screenshot-commit-once", commits == 1 && alreadySaved
                   && pendingHistory.entries().count == 1)
 
+            let board = NSPasteboard.withUniqueName()
+            let copied = ImageExporter.copyImageRespectingMode(base, pasteboard: board, mode: "image")
+            check("clipboard-image-only", copied && board.types?.contains(.fileURL) == false &&
+                  board.data(forType: .png) != nil && NSImage(pasteboard: board) != nil)
+            board.releaseGlobally()
+            check("card-timeout-60", QuickAccessPanelController.idleSeconds == 60)
+
             // 贴图按钮位于图片右上角顶边，半内半外，并允许从图片移动到按钮再点击。
             let pinBounds = NSRect(origin: .zero, size: PinHoverLayout.panelSize(
                 for: NSSize(width: 320, height: 180)))
@@ -244,6 +495,9 @@ enum SelfTest {
                                                 in: pinBounds, alreadyVisible: true, locked: false)
                   && !PinHoverLayout.shouldShow(at: hoverImage, in: pinBounds, alreadyVisible: true, locked: true))
 
+            let menuIcons = MenuBarController().menuIconCoverageForTest()
+            check("menu-icons-native-templates", menuIcons.total == 20 && menuIcons.templated == 20 && menuIcons.shortcuts,
+                  "icons=\(menuIcons.templated)/\(menuIcons.total), shortcuts=\(menuIcons.shortcuts)")
             lines.append("SELF_TEST_DONE passed=\(passed) failed=\(failed)")
             let output = lines.joined(separator: "\n") + "\n"
             NSLog("Shoter self-test:\n\(output)")
@@ -300,30 +554,29 @@ enum SelfTest {
     /// 合成长图：每 100px 一条不同色带 + 行号文字，模拟滚动内容。
     private static func makeTallImage(width: Int, height: Int) -> NSImage {
         let size = NSSize(width: width, height: height)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        let bandHeight = 100
-        var band = 0
-        var y = 0
-        while y < height {
-            let hue = CGFloat(band % 12) / 12.0
-            NSColor(calibratedHue: hue, saturation: 0.55, brightness: 0.9, alpha: 1).setFill()
-            // NSImage 坐标原点左下；从顶部开始排色带，内容方向不影响拼接验证。
-            NSRect(x: 0, y: height - y - bandHeight, width: width, height: bandHeight).fill()
-            let label = "Line \(band) Shoter scrolling test content"
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 22, weight: .semibold),
-                .foregroundColor: NSColor.white,
-            ]
-            (label as NSString).draw(
-                at: NSPoint(x: 20, y: CGFloat(height - y - bandHeight + 38)),
-                withAttributes: attributes
-            )
-            y += bandHeight
-            band += 1
+        // The slicing routine operates in pixels, regardless of the display scale.
+        return AnnotateImageUtil.makeImage(pointSize: size, scale: 1) { _ in
+            let bandHeight = 100
+            var band = 0
+            var y = 0
+            while y < height {
+                let hue = CGFloat(band % 12) / 12.0
+                NSColor(calibratedHue: hue, saturation: 0.55, brightness: 0.9, alpha: 1).setFill()
+                // NSImage 坐标原点左下；从顶部开始排色带，内容方向不影响拼接验证。
+                NSRect(x: 0, y: height - y - bandHeight, width: width, height: bandHeight).fill()
+                let label = "Line \(band) Shoter scrolling test content"
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 22, weight: .semibold),
+                    .foregroundColor: NSColor.white,
+                ]
+                (label as NSString).draw(
+                    at: NSPoint(x: 20, y: CGFloat(height - y - bandHeight + 38)),
+                    withAttributes: attributes
+                )
+                y += bandHeight
+                band += 1
+            }
         }
-        image.unlockFocus()
-        return image
     }
 
     /// 把长图切成重叠帧（模拟滚动截帧）：帧高 frameHeight，每帧下移 step。

@@ -60,7 +60,7 @@ struct AnnotationItem: Codable, Identifiable, Equatable {
     var colorHex: String = "#FF3B30"
     var lineWidth: Double = 4
     var alpha: Double = 1
-    /// 样式子类型：arrow = standard/double/curved；mosaic = pixelate/blur；
+    /// 样式子类型：arrow = standard/double/curved；mosaic = pixelate/blur/solid；
     /// pen = smooth/raw；text = label/plain。
     var style: String = ""
     var text: String = ""
@@ -94,6 +94,9 @@ struct AnnotationItem: Codable, Identifiable, Equatable {
         y += Double(dy)
         points = points.map { AnnotatePoint(x: $0.x + Double(dx), y: $0.y + Double(dy)) }
     }
+
+    var isFrameShape: Bool { ["rect", "filledRect", "ellipse"].contains(kind) }
+    var usesStroke: Bool { ["rect", "ellipse", "line", "arrow", "pen", "highlighter"].contains(kind) }
 
     /// 按包围盒缩放（选择工具拖拽缩放手柄时）：把旧包围盒映射到新包围盒。
     mutating func rescale(from oldRect: NSRect, to newRect: NSRect) {
@@ -176,6 +179,8 @@ enum AnnotateTool: String, CaseIterable {
     case highlighter
     case crop
 
+    var drawsFrame: Bool { self == .rect || self == .filledRect || self == .ellipse }
+
     var title: String {
         switch self {
         case .select: return "选择/移动"
@@ -221,7 +226,7 @@ enum AnnotateTool: String, CaseIterable {
         case .line: return "line.diagonal"
         case .arrow: return "arrow.up.right"
         case .text: return "textformat"
-        case .mosaic: return "square.grid.3x3.fill"
+        case .mosaic: return "checkerboard.rectangle"
         case .spotlight: return "flashlight.on.fill"
         case .counter: return "1.circle.fill"
         case .pen: return "pencil.tip"
@@ -509,7 +514,7 @@ enum CropGeometry {
     /// 拖角：对角固定，目标点钳制在图片边界内并保证最小尺寸；
     /// 比例锁定时以拖动方向的宽高推导另一边，保持比例。
     static func dragCorner(rect: NSRect, corner: CropCorner, to point: NSPoint,
-                           bounds: NSRect, aspect: String) -> NSRect {
+                           bounds: NSRect, aspect: String, minSize: CGFloat = CropGeometry.minSize) -> NSRect {
         let anchor = corner.opposite.point(in: rect)
         let clampedPoint = NSPoint(
             x: min(max(point.x, bounds.minX), bounds.maxX),
@@ -546,7 +551,7 @@ enum CropGeometry {
 
     /// 拖边：只调整该边，比例锁定时另一维居中跟随。
     static func dragEdge(rect: NSRect, edge: CropEdge, to point: NSPoint,
-                         bounds: NSRect, aspect: String) -> NSRect {
+                         bounds: NSRect, aspect: String, minSize: CGFloat = CropGeometry.minSize) -> NSRect {
         var result = rect
         switch edge {
         case .left:

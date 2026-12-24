@@ -46,13 +46,14 @@ enum ImageExporter {
         return url
     }
 
-    /// 复制图片到剪贴板（同时写 PNG 数据与 NSImage，兼容多数应用粘贴）。
-    static func copyToPasteboard(_ image: NSImage, encodedPNG: Data? = nil) {
-        let pasteboard = NSPasteboard.general
+    /// 单个剪贴板条目直接携带图像数据，避免 file URL 或临时文件。
+    @discardableResult
+    static func copyToPasteboard(_ image: NSImage, encodedPNG: Data? = nil,
+                                 pasteboard: NSPasteboard = .general) -> Bool {
+        guard let data = encodedPNG ?? pngData(from: image) else { return false }
+        let item = NSPasteboardItem()
+        guard item.setData(data, forType: .png) else { return false }
         pasteboard.clearContents()
-        if let data = encodedPNG ?? pngData(from: image) {
-            pasteboard.setData(data, forType: .png)
-        }
-        pasteboard.writeObjects([image])
+        return pasteboard.writeObjects([item])
     }
 }
