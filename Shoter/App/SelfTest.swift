@@ -496,8 +496,8 @@ enum SelfTest {
                   && !PinHoverLayout.shouldShow(at: hoverImage, in: pinBounds, alreadyVisible: true, locked: true))
 
             let menuIcons = MenuBarController().menuIconCoverageForTest()
-            check("menu-icons-native-templates", menuIcons.total == 20 && menuIcons.templated == 20 && menuIcons.shortcuts,
-                  "icons=\(menuIcons.templated)/\(menuIcons.total), shortcuts=\(menuIcons.shortcuts)")
+            check("menu-icons-native-templates", menuIcons.total == 20 && menuIcons.templated == 20 && menuIcons.visible == 20 && menuIcons.shortcuts,
+                  "icons=\(menuIcons.templated)/\(menuIcons.total), visible=\(menuIcons.visible)/\(menuIcons.total), shortcuts=\(menuIcons.shortcuts)")
             lines.append("SELF_TEST_DONE passed=\(passed) failed=\(failed)")
             let output = lines.joined(separator: "\n") + "\n"
             NSLog("Shoter self-test:\n\(output)")

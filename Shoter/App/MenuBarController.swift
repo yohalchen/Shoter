@@ -118,14 +118,29 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return image
     }
 
+    /// macOS 27 hides most menu images in automatic mode, even when an image is assigned.
+    private func applyMenuImage(_ symbol: String, to item: NSMenuItem) {
+        item.image = makeMenuImage(symbol)
+        if #available(macOS 27.0, *) {
+            item.preferredImageVisibility = .visible
+        }
+    }
+
     #if DEBUG
-    func menuIconCoverageForTest() -> (total: Int, templated: Int, shortcuts: Bool) {
+    func menuIconCoverageForTest() -> (total: Int, templated: Int, visible: Int, shortcuts: Bool) {
         let menu = buildMenu()
         let rows = menu.items.filter { !$0.isSeparatorItem }
         let count = rows.filter { $0.image?.isTemplate == true }.count
         let keys = rows.first(where: { $0.action == #selector(openSettings) })?.keyEquivalent == "," &&
             rows.first(where: { $0.action == #selector(quit) })?.keyEquivalent == "q"
-        return (rows.count, count, keys)
+        let visible = rows.filter { row in
+            guard row.image != nil else { return false }
+            if #available(macOS 27.0, *) {
+                return row.preferredImageVisibility == .visible
+            }
+            return true
+        }.count
+        return (rows.count, count, visible, keys)
     }
     #endif
 
@@ -138,7 +153,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.minimumWidth = 176
         func item(_ title: String, shortcut: String, icon: String, _ action: Selector) -> NSMenuItem {
             let row = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            row.image = makeMenuImage(icon)
+            applyMenuImage(icon, to: row)
             row.target = self
             row.isEnabled = true
             applyShortcut(to: row, display: shortcut)
@@ -177,13 +192,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let settings = NSMenuItem(title: t("设置…", "Settings..."), action: #selector(openSettings), keyEquivalent: ",")
         settings.keyEquivalentModifierMask = [.command]
         settings.target = self
-        settings.image = makeMenuImage("gearshape")
+        applyMenuImage("gearshape", to: settings)
         settings.isEnabled = true
         menu.addItem(settings)
         let quit = NSMenuItem(title: t("退出", "Quit"), action: #selector(quit), keyEquivalent: "q")
         quit.keyEquivalentModifierMask = [.command]
         quit.target = self
-        quit.image = makeMenuImage("power")
+        applyMenuImage("power", to: quit)
         quit.isEnabled = true
         menu.addItem(quit)
 
@@ -244,7 +259,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         restoreItem?.isEnabled = HistoryStore.shared.lastEntry() != nil
         if let recordItem {
             recordItem.title = isRecording ? t("停止录制", "Stop Recording") : t("录屏", "Record Screen")
-            recordItem.image = makeMenuImage(isRecording ? "stop.circle" : "record.circle")
+            applyMenuImage(isRecording ? "stop.circle" : "record.circle", to: recordItem)
         }
         desktopIconsItem?.state = desktopIconsHidden ? .on : .off
     }
